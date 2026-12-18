@@ -274,6 +274,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         devLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let mailBtn = linkButton(title: "反馈邮箱：fancg0324@gmail.com", action: #selector(openMail))
+        mailBtn.toolTip = "点击给开发者发邮件"
         let mailSpacer = NSView()
         mailSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
         mailSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
@@ -429,7 +430,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         button.setButtonType(.momentaryChange)
         button.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: 12),
-            .foregroundColor: NSColor.linkColor,
+            .foregroundColor: NSColor.secondaryLabelColor,
         ])
         button.translatesAutoresizingMaskIntoConstraints = false
         return button
