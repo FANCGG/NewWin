@@ -16,6 +16,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var updateStateLabel: NSTextField?
     private var menuBarCheckbox: NSButton?
     private var autoUpdateCheckbox: NSButton?
+    private var loginCheckbox: NSButton?
 
     private var permStatusLabel: NSTextField?
     private var permButton: NSButton?
@@ -168,9 +169,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         sectionTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         sectionTitle.translatesAutoresizingMaskIntoConstraints = false
 
-        let taglineLabel = NSTextField(labelWithString: "NewWin = 访达的「再来一个窗口」按钮")
+        let taglineLabel = NSTextField(wrappingLabelWithString: "NewWin 是访达增强软件：不替代访达，也不是文件管理器，只给它加一个「再来一个窗口」按钮。")
         taglineLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         taglineLabel.textColor = NSColor.labelColor
+        taglineLabel.maximumNumberOfLines = 2
         taglineLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let item1 = featureItem(
@@ -268,6 +270,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         autoCheck.translatesAutoresizingMaskIntoConstraints = false
         autoUpdateCheckbox = autoCheck
 
+        let loginCheck = NSButton(
+            checkboxWithTitle: "登录时自动启动（重启后自动在后台待命）",
+            target: self,
+            action: #selector(loginItemToggled(_:))
+        )
+        loginCheck.font = NSFont.systemFont(ofSize: 12.5)
+        loginCheck.translatesAutoresizingMaskIntoConstraints = false
+        loginCheckbox = loginCheck
+
         let menuCheck = NSButton(
             checkboxWithTitle: "在菜单栏显示 NewWin 图标（隐藏后双击「应用程序」里的 NewWin 仍可打开设置）",
             target: self,
@@ -290,7 +301,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             separator,
             sectionTitle, taglineLabel, item1, item2, item3, item4,
             separator2,
-            aboutTitle, versionRow, stateLabel, devLabel, linksRow, updateLinkBtn, autoCheck, menuCheck,
+            aboutTitle, versionRow, stateLabel, devLabel, linksRow, updateLinkBtn, autoCheck, loginCheck, menuCheck,
             hintLabel,
         ])
         stack.orientation = .vertical
@@ -311,6 +322,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.setCustomSpacing(4, after: linksRow)
         stack.setCustomSpacing(12, after: updateLinkBtn)
         stack.setCustomSpacing(6, after: autoCheck)
+        stack.setCustomSpacing(6, after: loginCheck)
         stack.setCustomSpacing(12, after: menuCheck)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -325,6 +337,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             buttonRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             separator.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            taglineLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item1.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item2.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item3.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -407,6 +420,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         menuBarCheckbox?.state = SettingsStore.showMenuBarIcon ? .on : .off
         autoUpdateCheckbox?.state = SettingsStore.autoUpdate ? .on : .off
+        loginCheckbox?.state = LoginItem.isEnabled ? .on : .off
+        if LoginItem.requiresApproval {
+            loginCheckbox?.toolTip = "已注册但被系统禁止：请在 系统设置 → 通用 → 登录项 里允许 NewWin"
+        } else {
+            loginCheckbox?.toolTip = nil
+        }
         refreshPermissionUI()
     }
 
@@ -519,6 +538,31 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     @objc private func autoUpdateToggled(_ sender: NSButton) {
         SettingsStore.setAutoUpdate(sender.state == .on)
+    }
+
+    @objc private func loginItemToggled(_ sender: NSButton) {
+        let want = sender.state == .on
+        SettingsStore.setLaunchAtLogin(want)
+        if let err = LoginItem.setEnabled(want) {
+            let alert = NSAlert()
+            alert.messageText = want ? "没能开启登录时自动启动" : "没能关闭登录时自动启动"
+            alert.informativeText = err + "\n\n也可以在 系统设置 → 通用 → 登录项 里手动设置。"
+            alert.addButton(withTitle: "打开登录项设置")
+            alert.addButton(withTitle: "好")
+            if alert.runModal() == .alertFirstButtonReturn {
+                LoginItem.openSystemSettingsLoginItems()
+            }
+        } else if want && LoginItem.requiresApproval {
+            let alert = NSAlert()
+            alert.messageText = "需要在系统设置里允许 NewWin"
+            alert.informativeText = "请在 系统设置 → 通用 → 登录项 中允许 NewWin 在后台运行。"
+            alert.addButton(withTitle: "打开登录项设置")
+            alert.addButton(withTitle: "好")
+            if alert.runModal() == .alertFirstButtonReturn {
+                LoginItem.openSystemSettingsLoginItems()
+            }
+        }
+        refresh()
     }
 
     @objc private func chooseFolder() {

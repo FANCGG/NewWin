@@ -24,6 +24,7 @@ SOURCES=(
   "$ROOT/Sources/SettingsStore.swift"
   "$ROOT/Sources/SettingsWindowController.swift"
   "$ROOT/Sources/DockClickWatcher.swift"
+  "$ROOT/Sources/LoginItem.swift"
   "$ROOT/Sources/UpdateChecker.swift"
   "$ROOT/Sources/UpdateInstaller.swift"
 )

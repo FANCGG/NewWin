@@ -84,6 +84,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(r.ok ? 0 : 1)
         }
 
+        // 自检入口：--check-loginitem 打印当前登录项注册状态（不修改状态，排障用）
+        if CommandLine.arguments.contains("--check-loginitem") {
+            print("loginitem status=\(LoginItem.statusDescription) enabled=\(LoginItem.isEnabled)")
+            fflush(stdout)
+            exit(0)
+        }
+
+        // 排障/测试入口：--loginitem-on / --loginitem-off 显式注册/注销登录项并打印结果
+        if CommandLine.arguments.contains("--loginitem-on") || CommandLine.arguments.contains("--loginitem-off") {
+            let on = CommandLine.arguments.contains("--loginitem-on")
+            if let err = LoginItem.setEnabled(on) {
+                print("loginitem action=\(on ? "on" : "off") error=\(err)")
+            } else {
+                print("loginitem action=\(on ? "on" : "off") ok status=\(LoginItem.statusDescription)")
+            }
+            fflush(stdout)
+            exit(0)
+        }
+
         // 自检入口：--check-update 强制查一次更新源并打印结果（供脚本/排障用）
         if CommandLine.arguments.contains("--check-update") {
             UpdateChecker.shared.checkIfNeeded(force: true) { _ in
@@ -110,6 +129,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        configureLoginItemOnLaunch()
         startDockWatcher()
 
         if isSettingsLaunch {
@@ -135,6 +155,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard didCheck, SettingsStore.autoUpdate, UpdateChecker.shared.hasUpdate else { return }
                 self?.startSilentAutoUpdate()
             }
+        }
+    }
+
+    /// 登录时自动启动：默认开启（NewWin 无 Dock 图标、菜单栏图标又可隐藏，不自启等于重启后失效）。
+    /// 用户关掉后不再自动注册；带命令行参数（测试/自检）或位于开发目录 dist/ 下时不注册，避免污染系统登录项。
+    private func configureLoginItemOnLaunch() {
+        guard CommandLine.arguments.count <= 1 else { return }
+        guard !Bundle.main.bundlePath.contains("/dist/") else { return }
+        guard SettingsStore.launchAtLogin else {
+            log("登录时自动启动：用户已关闭")
+            return
+        }
+        if LoginItem.isEnabled {
+            log("登录时自动启动：已启用")
+            return
+        }
+        if let err = LoginItem.setEnabled(true) {
+            log("登录时自动启动注册失败：\(err)")
+        } else {
+            log("登录时自动启动：已注册（状态 \(LoginItem.statusDescription)）")
         }
     }
 

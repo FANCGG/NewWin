@@ -15,6 +15,7 @@ enum SettingsStore {
     static let openFolderKey = "openFolderPath"
     static let menuBarIconKey = "showMenuBarIcon"
     static let autoUpdateKey = "autoUpdate"
+    static let launchAtLoginKey = "launchAtLogin"
 
     // MARK: - 新建窗口打开的文件夹
 
@@ -75,5 +76,18 @@ enum SettingsStore {
 
     static func setAutoUpdate(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: autoUpdateKey)
+    }
+
+    // MARK: - 登录时自动启动
+
+    /// 是否希望登录时自动启动。默认开启（NewWin 常驻后台且不占 Dock，不自启等于重启后失效）。
+    /// 真实状态以系统的 SMAppService 登录项为准，这里只记用户意愿，避免用户关掉后下次启动又被自动注册。
+    static var launchAtLogin: Bool {
+        if UserDefaults.standard.object(forKey: launchAtLoginKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: launchAtLoginKey)
+    }
+
+    static func setLaunchAtLogin(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: launchAtLoginKey)
     }
 }
