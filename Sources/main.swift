@@ -7,6 +7,16 @@ import CoreGraphics
 //   2. 否则                      → 激活已有访达窗口；若一个窗口都没有 → 新建一个
 // 窗口本身全部是真正的访达窗口，其余功能与访达完全一致。
 
+/// 标准「编辑」菜单的响应链动作（由当前第一响应者如 NSTextView 实现）
+@objc private protocol EditMenuActions {
+    func undo(_ sender: Any?)
+    func redo(_ sender: Any?)
+    func cut(_ sender: Any?)
+    func copy(_ sender: Any?)
+    func paste(_ sender: Any?)
+    func selectAll(_ sender: Any?)
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let finderBundleID = "com.apple.finder"
@@ -63,6 +73,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !handledLaunch else { return }
         handledLaunch = true
+
+        // 自检入口：--selftest-menu 核对标准快捷键是否都有菜单项承载（防止再犯「⌘W 没反应」）
+        if CommandLine.arguments.contains("--selftest-menu") {
+            let required: [(String, String)] = [
+                ("⌘W 关闭窗口", "w"), ("⌘M 最小化", "m"), ("⌘Q 退出", "q"),
+                ("⌘H 隐藏", "h"), ("⌘, 设置", ","), ("⌘C 拷贝", "c"),
+                ("⌘V 粘贴", "v"), ("⌘A 全选", "a"), ("⌘X 剪切", "x"), ("⌘Z 撤销", "z"),
+            ]
+            var keys: [String: String] = [:]
+            for top in NSApp.mainMenu?.items ?? [] {
+                for it in top.submenu?.items ?? [] where !it.keyEquivalent.isEmpty {
+                    keys[it.keyEquivalent + "|" + String(it.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]).rawValue)] = it.title
+                }
+            }
+            var missing: [String] = []
+            for (name, key) in required {
+                let mods: NSEvent.ModifierFlags = [.command]
+                let k = key + "|" + String(mods.rawValue)
+                if keys[k] == nil { missing.append(name) } 
+            }
+            print("menu keys: " + keys.keys.sorted().joined(separator: ", "))
+            print(missing.isEmpty ? "PASS 标准快捷键菜单项齐全" : "FAIL 缺少: " + missing.joined(separator: ", "))
+            fflush(stdout)
+            exit(missing.isEmpty ? 0 : 1)
+        }
 
         // 自检入口：--check-update 强制查一次更新源并打印结果（供脚本/排障用）
         if CommandLine.arguments.contains("--check-update") {
@@ -183,6 +218,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏 NewWin", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "退出 NewWin", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        // 「编辑」菜单：设置窗里的路径文本可选中，没有编辑菜单时 ⌘C / ⌘A 没人响应（与 ⌘W 同一类坑）
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "编辑")
+        editItem.submenu = editMenu
+        editMenu.addItem(withTitle: "撤销", action: #selector(EditMenuActions.undo(_:)), keyEquivalent: "z")
+        let redo = editMenu.addItem(withTitle: "重做", action: #selector(EditMenuActions.redo(_:)), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(EditMenuActions.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(EditMenuActions.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(EditMenuActions.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(EditMenuActions.selectAll(_:)), keyEquivalent: "a")
 
         // 「窗口」菜单：没有它，系统自带的 ⌘W（关闭窗口）和 ⌘M（最小化）就没有菜单项承载，
         // 在设置窗口里按 ⌘W 会毫无反应。action 走响应链，由 key window 自己执行关闭。
