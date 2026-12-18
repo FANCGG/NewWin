@@ -92,6 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print("snapshot=" + (shot ? out : "failed"))
                 let quitOK = SettingsWindowController.shared.hasButton(titled: "退出 NewWin")
                 print("退出按钮=" + (quitOK ? "存在" : "缺失"))
+                print("layout: " + SettingsWindowController.shared.headerLayoutReport())
                 let aligned = vals.count == prefixes.count && ((vals.max() ?? 0) - (vals.min() ?? 0) < 0.6) && quitOK
                 print(aligned ? "PASS 关于区文字左边缘对齐且退出按钮存在" : "FAIL 自检未通过")
                 fflush(stdout)

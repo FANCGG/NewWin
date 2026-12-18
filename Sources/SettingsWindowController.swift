@@ -107,6 +107,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var permStatusLabel: NSTextField?
     private var permButton: NSButton?
     private var permHintLabel: NSTextField?
+    private var headerIconView: NSImageView?
 
     private override init() {
         super.init()
@@ -262,21 +263,60 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         buttonRow.spacing = 8
         buttonRow.translatesAutoresizingMaskIntoConstraints = false
 
-        // ── 分隔线 1 ──
+        // ── 分隔线：功能特点 / 设置 ──
         let separator = NSBox()
         separator.boxType = .separator
         separator.translatesAutoresizingMaskIntoConstraints = false
 
-        // ── 说明区：功能特点 ──
+        // ── 顶部：软件图标 + 名称 + 定位一句话 ──
+        let iconView = NSImageView()
+        iconView.image = NSImage(named: NSImage.applicationIconName) ?? NSImage(named: "AppIcon")
+        if iconView.image == nil {
+            iconView.image = NSImage(systemSymbolName: "macwindow.badge.plus", accessibilityDescription: "NewWin")
+        }
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        headerIconView = iconView
+
+        let nameLabel = NSTextField(labelWithString: "NewWin")
+        nameLabel.font = NSFont.systemFont(ofSize: 20, weight: .semibold)
+        nameLabel.textColor = NSColor.labelColor
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let subtitleLabel = NSTextField(wrappingLabelWithString: "访达增强软件：不替代访达，也不是文件管理器，只给它加一个「再来一个窗口」按钮。")
+        subtitleLabel.font = NSFont.systemFont(ofSize: 12)
+        subtitleLabel.textColor = NSColor.secondaryLabelColor
+        subtitleLabel.maximumNumberOfLines = 2
+        subtitleLabel.lineBreakMode = .byWordWrapping
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerText = NSStackView(views: [nameLabel, subtitleLabel])
+        headerText.orientation = .vertical
+        headerText.alignment = .leading
+        headerText.spacing = 2
+        headerText.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerView = NSView()
+        headerView.translatesAutoresizingMaskIntoConstraints = false
+        headerView.addSubview(iconView)
+        headerView.addSubview(headerText)
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: headerView.leadingAnchor),
+            iconView.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 56),
+            iconView.heightAnchor.constraint(equalToConstant: 56),
+            iconView.topAnchor.constraint(greaterThanOrEqualTo: headerView.topAnchor),
+            iconView.bottomAnchor.constraint(lessThanOrEqualTo: headerView.bottomAnchor),
+            headerText.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 14),
+            headerText.trailingAnchor.constraint(equalTo: headerView.trailingAnchor),
+            headerText.topAnchor.constraint(equalTo: headerView.topAnchor),
+            headerText.bottomAnchor.constraint(equalTo: headerView.bottomAnchor),
+        ])
+
+        // ── 说明区：功能特点（紧跟顶部，先讲清楚它是什么） ──
         let sectionTitle = NSTextField(labelWithString: "功能特点")
         sectionTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         sectionTitle.translatesAutoresizingMaskIntoConstraints = false
-
-        let taglineLabel = NSTextField(wrappingLabelWithString: "NewWin 是访达增强软件：不替代访达，也不是文件管理器，只给它加一个「再来一个窗口」按钮。")
-        taglineLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        taglineLabel.textColor = NSColor.labelColor
-        taglineLabel.maximumNumberOfLines = 2
-        taglineLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let item1 = featureItem(
             title: "自动判断：",
@@ -284,7 +324,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         )
         let item2 = featureItem(
             title: "打开哪个文件夹由你决定：",
-            body: "默认是用户主目录（点访达图标看到的文件夹），可在上方改成任意文件夹；路径失效时自动回退。"
+            body: "默认是用户主目录（点访达图标看到的文件夹），可在下方设置里改成任意文件夹；路径失效时自动回退。"
         )
         let item3 = featureItem(
             title: "真正的访达窗口：",
@@ -295,12 +335,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             body: "NewWin 不占 Dock 图标，只在菜单栏留一个小图标（可隐藏）；它在后台监听你对访达图标的点击，系统自己的反应照旧发生。"
         )
 
-        // ── 分隔线 2 ──
-        let separator2 = NSBox()
-        separator2.boxType = .separator
-        separator2.translatesAutoresizingMaskIntoConstraints = false
+        // ── 设置区标题 ──
+        let settingsTitle = NSTextField(labelWithString: "设置")
+        settingsTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        settingsTitle.translatesAutoresizingMaskIntoConstraints = false
 
-        // ── 分隔线 3：设置开关 / 关于 ──
+        // ── 设置区（权限 / 文件夹 / 开关）之后的分隔线 ──
         let separator3 = NSBox()
         separator3.boxType = .separator
         separator3.translatesAutoresizingMaskIntoConstraints = false
@@ -416,11 +456,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView(views: [
-            permRow, permHint,
-            titleLabel, box, statusLabel, buttonRow,
+            headerView,
+            sectionTitle, item1, item2, item3, item4,
             separator,
-            sectionTitle, taglineLabel, item1, item2, item3, item4,
-            separator2,
+            settingsTitle, permRow, permHint,
+            titleLabel, box, statusLabel, buttonRow,
             autoCheck, loginCheck, menuCheck,
             hintLabel,
             separator3,
@@ -429,14 +469,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
+        stack.setCustomSpacing(16, after: headerView)
+        stack.setCustomSpacing(6, after: sectionTitle)
+        stack.setCustomSpacing(14, after: item3)
+        stack.setCustomSpacing(16, after: item4)
+        stack.setCustomSpacing(16, after: separator)
+        stack.setCustomSpacing(10, after: settingsTitle)
         stack.setCustomSpacing(6, after: permRow)
         stack.setCustomSpacing(14, after: permHint)
         stack.setCustomSpacing(14, after: statusLabel)
         stack.setCustomSpacing(18, after: buttonRow)
-        stack.setCustomSpacing(16, after: separator)
-        stack.setCustomSpacing(14, after: item3)
-        stack.setCustomSpacing(16, after: item4)
-        stack.setCustomSpacing(16, after: separator2)
         stack.setCustomSpacing(6, after: autoCheck)
         stack.setCustomSpacing(6, after: loginCheck)
         stack.setCustomSpacing(12, after: menuCheck)
@@ -481,18 +523,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
         ])
         NSLayoutConstraint.activate([
+            headerView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             permRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             permHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
             box.widthAnchor.constraint(equalTo: stack.widthAnchor),
             statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             buttonRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             separator.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            taglineLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item1.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item2.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item3.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item4.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            separator2.widthAnchor.constraint(equalTo: stack.widthAnchor),
             hintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             separator3.widthAnchor.constraint(equalTo: stack.widthAnchor),
             stateLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -575,6 +616,32 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         content.cacheDisplay(in: content.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { return false }
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+    }
+
+    /// 自检用：输出顶部 header 布局、各分区标题位置与窗口尺寸（核对图标/名称/分区顺序）
+    func headerLayoutReport() -> String {
+        guard let window = window, let content = window.contentView else { return "no-window" }
+        content.layoutSubtreeIfNeeded()
+        func allViews(_ root: NSView) -> [NSView] {
+            var out: [NSView] = [root]
+            for s in root.subviews { out += allViews(s) }
+            return out
+        }
+        let views = allViews(content)
+        let doc = views.first { $0 is FlippedView } ?? content
+        var lines: [String] = []
+        for v in views {
+            if let tf = v as? NSTextField, ["NewWin", "功能特点", "设置", "关于"].contains(tf.stringValue) {
+                let r = v.convert(v.bounds, to: doc)
+                lines.append("\(tf.stringValue):y=\(String(format: "%.1f", r.minY))")
+            }
+        }
+        if let icon = headerIconView {
+            let r = icon.convert(icon.bounds, to: doc)
+            lines.append("icon:y=\(String(format: "%.1f", r.minY)),\(Int(r.width))x\(Int(r.height)),image=\(icon.image == nil ? "nil" : "ok")")
+        }
+        lines.append("window=\(Int(window.frame.width))x\(Int(window.frame.height))")
+        return lines.joined(separator: " | ")
     }
 
     /// 自检用：确认某个标题的按钮存在于设置窗口内（如「退出 NewWin」）
