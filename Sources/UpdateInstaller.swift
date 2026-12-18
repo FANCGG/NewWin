@@ -6,17 +6,47 @@ import CryptoKit
 ///
 /// 为什么必须用外部脚本：运行中的 App 不能删掉自己（整个 bundle 正在被系统持有），
 /// 只能先退出，由独立进程接手替换。脚本每一步都有回滚：替换失败会把旧版本挪回来。
-final class UpdateInstaller {
+final class UpdateInstaller: NSObject, URLSessionDownloadDelegate {
     static let shared = UpdateInstaller()
 
     /// 本机自签名证书名（与 build.sh 一致）。装完新版本后重签回同一身份，
     /// 否则「控制访达」的自动化授权会因为签名身份变化而失效。
     static let signingIdentity = "Nod Self Signed"
 
+    /// 更新进度变化（UpdateInstaller → 设置窗口刷新进度条）
+    static let progressChanged = Notification.Name("NewWinUpdateProgressChanged")
+
+    enum Phase {
+        case idle
+        case downloading
+        case verifying
+        case preparing
+        case installing
+    }
+
+    struct Progress {
+        var phase: Phase = .idle
+        /// 下载进度 0...1；-1 表示总大小未知（进度条走不确定动画）
+        var fraction: Double = -1
+        var received: Int64 = 0
+        var total: Int64 = 0
+    }
+
     private(set) var busy = false
+    private(set) var progress = Progress()
     private var runner: Process?
     private var silentMode = false
     private let logPath = NSHomeDirectory() + "/Library/Logs/NewWinUpdate.log"
+
+    // 下载任务状态（只在单个下载进行时使用）
+    private var currentDownloadTask: URLSessionDownloadTask?
+    private var downloadSemaphore: DispatchSemaphore?
+    private var downloadDestination: String?
+    private var downloadResultURL: URL?
+    private var downloadErrorText: String?
+    private var downloadHTTPStatus: Int?
+    private var lastEmitTime: TimeInterval = 0
+    private var lastEmitFraction: Double = -2
 
     /// 返回 nil = 已开始（随后 App 会自己退出）；否则是给人看的失败原因。
     /// silent = true 用于后台自动更新：失败时只写日志，不弹任何窗口。
@@ -34,6 +64,10 @@ final class UpdateInstaller {
 
         silentMode = silent
         busy = true
+        setProgress { p in
+            p = Progress()
+            p.phase = .downloading
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             self.prepare(url: url, appPath: appPath)
         }
@@ -56,7 +90,16 @@ final class UpdateInstaller {
             return fail("没法创建临时目录")
         }
 
-        guard let data = download(url), data.count > 20000 else {
+        let dmg = work + "/NewWin.dmg"
+        guard let dmgURL = download(url, to: dmg) else {
+            return fail(downloadErrorText ?? "下载失败，检查网络后重试")
+        }
+        setProgress { p in
+            p.phase = .verifying
+            p.fraction = 1
+        }
+
+        guard let data = try? Data(contentsOf: dmgURL), data.count > 20000 else {
             return fail("下载失败，检查网络后重试")
         }
 
@@ -71,8 +114,10 @@ final class UpdateInstaller {
             return fail("安装包校验没通过（可能下载被截断），已中止")
         }
 
-        let dmg = work + "/NewWin.dmg"
-        do { try data.write(to: URL(fileURLWithPath: dmg)) } catch { return fail("写入磁盘失败") }
+        setProgress { p in
+            p.phase = .preparing
+            p.fraction = -1
+        }
 
         let mnt = work + "/mnt"
         try? fm.createDirectory(atPath: mnt, withIntermediateDirectories: true)
@@ -161,6 +206,11 @@ final class UpdateInstaller {
         do { try p.run() } catch { return fail("启动更新脚本失败") }
         runner = p
 
+        setProgress { p in
+            p.phase = .installing
+            p.fraction = 1
+        }
+
         // 给脚本一点启动时间再退出
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             exit(0)
@@ -184,6 +234,7 @@ final class UpdateInstaller {
 
     private func fail(_ message: String) {
         busy = false
+        setProgress { p in p = Progress() }
         appendLog("自动更新中止：\(message)")
         guard !silentMode else { return }   // 后台静默更新：失败不弹窗，下次启动再试
         DispatchQueue.main.async {
@@ -213,18 +264,130 @@ final class UpdateInstaller {
         }
     }
 
-    private func download(_ url: URL) -> Data? {
-        var out: Data?
+    // MARK: - 进度发布（统一在主线程改状态 + 通知，避免乱序）
+
+    private func setProgress(_ update: @escaping (inout Progress) -> Void) {
+        let apply = {
+            update(&self.progress)
+            NotificationCenter.default.post(name: Self.progressChanged, object: nil)
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.sync(execute: apply)
+        }
+    }
+
+    // MARK: - 下载（带进度）
+
+    private func download(_ url: URL, to dest: String) -> URL? {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 180
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+
         let sem = DispatchSemaphore(value: 0)
-        var req = URLRequest(url: url)
-        req.timeoutInterval = 60
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        URLSession.shared.dataTask(with: req) { data, resp, _ in
-            if let http = resp as? HTTPURLResponse, http.statusCode == 200 { out = data }
-            sem.signal()
-        }.resume()
-        _ = sem.wait(timeout: .now() + 90)
-        return out
+        downloadSemaphore = sem
+        downloadDestination = dest
+        downloadResultURL = nil
+        downloadErrorText = nil
+        downloadHTTPStatus = nil
+        lastEmitTime = 0
+        lastEmitFraction = -2
+
+        let task = session.downloadTask(with: url)
+        currentDownloadTask = task
+        task.resume()
+
+        if sem.wait(timeout: .now() + 180) == .timedOut {
+            task.cancel()
+            session.invalidateAndCancel()
+            currentDownloadTask = nil
+            downloadSemaphore = nil
+            downloadDestination = nil
+            downloadErrorText = "下载超时，检查网络后重试"
+            return nil
+        }
+        session.finishTasksAndInvalidate()
+
+        let result = downloadResultURL
+        let status = downloadHTTPStatus ?? 0
+        let err = downloadErrorText
+        currentDownloadTask = nil
+        downloadSemaphore = nil
+        downloadDestination = nil
+        downloadResultURL = nil
+
+        if result == nil {
+            if err != nil { return nil }
+            if status != 0 && status != 200 { return nil }
+            return nil
+        }
+        return result
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        guard downloadTask === currentDownloadTask else { return }
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : 0
+        let fraction = total > 0 ? min(1, Double(totalBytesWritten) / Double(total)) : -1
+        let now = Date().timeIntervalSince1970
+        // 节流：进度变化 ≥ 0.5% 或间隔 ≥ 0.25 秒才刷一次界面
+        let shouldEmit: Bool
+        if fraction < 0 {
+            shouldEmit = now - lastEmitTime >= 0.5
+        } else {
+            shouldEmit = lastEmitFraction < 0
+                || fraction - lastEmitFraction >= 0.005
+                || now - lastEmitTime >= 0.25
+                || totalBytesWritten >= total
+        }
+        guard shouldEmit else { return }
+        lastEmitTime = now
+        lastEmitFraction = fraction
+        setProgress { p in
+            p.phase = .downloading
+            p.fraction = fraction
+            p.received = totalBytesWritten
+            p.total = total
+        }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        guard downloadTask === currentDownloadTask else { return }
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        downloadHTTPStatus = status
+        guard status == 200 else {
+            downloadErrorText = status == 404 ? "新版本安装包还没上传好，稍后再试" : "下载失败（HTTP \(status)），检查网络后重试"
+            return
+        }
+        guard let dest = downloadDestination else {
+            downloadErrorText = "下载失败，检查网络后重试"
+            return
+        }
+        do {
+            try? FileManager.default.removeItem(atPath: dest)
+            try FileManager.default.moveItem(atPath: location.path, toPath: dest)
+            downloadResultURL = URL(fileURLWithPath: dest)
+        } catch {
+            downloadErrorText = "写入磁盘失败"
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard task === currentDownloadTask else { return }
+        if error != nil, downloadErrorText == nil, downloadResultURL == nil {
+            downloadErrorText = "下载失败，检查网络后重试"
+        }
+        downloadSemaphore?.signal()
     }
 
     @discardableResult

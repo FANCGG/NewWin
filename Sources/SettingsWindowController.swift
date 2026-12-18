@@ -14,6 +14,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var updateButton: NSButton?
     private var updateDot: NSView?
     private var updateStateLabel: NSTextField?
+    private var progressBar: NSProgressIndicator?
+    private var stackView: NSStackView?
     private var menuBarCheckbox: NSButton?
     private var autoUpdateCheckbox: NSButton?
     private var loginCheckbox: NSButton?
@@ -36,11 +38,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             name: .newWinPermissionChanged,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateProgressChanged),
+            name: UpdateInstaller.progressChanged,
+            object: nil
+        )
     }
 
     @objc private func updateStateChanged() {
         guard window?.isVisible == true else { return }
         refreshUpdateUI()
+    }
+
+    @objc private func updateProgressChanged() {
+        guard window?.isVisible == true else { return }
+        applyUpdateProgressUI()
     }
 
     @objc private func permissionStateChanged() {
@@ -197,7 +210,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         separator2.boxType = .separator
         separator2.translatesAutoresizingMaskIntoConstraints = false
 
-        // ── 关于区 ──
+        // ── 分隔线 3：设置开关 / 关于 ──
+        let separator3 = NSBox()
+        separator3.boxType = .separator
+        separator3.translatesAutoresizingMaskIntoConstraints = false
+
+        // ── 关于区（放在最底部） ──
         let aboutTitle = NSTextField(labelWithString: "关于")
         aboutTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
         aboutTitle.translatesAutoresizingMaskIntoConstraints = false
@@ -238,6 +256,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stateLabel.isHidden = true
         stateLabel.translatesAutoresizingMaskIntoConstraints = false
         updateStateLabel = stateLabel
+
+        let bar = NSProgressIndicator()
+        bar.style = .bar
+        bar.controlSize = .small
+        bar.minValue = 0
+        bar.maxValue = 100
+        bar.isIndeterminate = false
+        bar.doubleValue = 0
+        bar.isHidden = true
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        progressBar = bar
 
         let devLabel = NSTextField(labelWithString: "开发者：大脑袋饭同学")
         devLabel.font = NSFont.systemFont(ofSize: 12)
@@ -301,8 +330,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             separator,
             sectionTitle, taglineLabel, item1, item2, item3, item4,
             separator2,
-            aboutTitle, versionRow, stateLabel, devLabel, linksRow, updateLinkBtn, autoCheck, loginCheck, menuCheck,
+            autoCheck, loginCheck, menuCheck,
             hintLabel,
+            separator3,
+            aboutTitle, versionRow, stateLabel, bar, devLabel, linksRow, updateLinkBtn,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -315,16 +346,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.setCustomSpacing(14, after: item3)
         stack.setCustomSpacing(16, after: item4)
         stack.setCustomSpacing(16, after: separator2)
-        stack.setCustomSpacing(10, after: aboutTitle)
-        stack.setCustomSpacing(8, after: versionRow)
-        stack.setCustomSpacing(8, after: stateLabel)
-        stack.setCustomSpacing(8, after: devLabel)
-        stack.setCustomSpacing(4, after: linksRow)
-        stack.setCustomSpacing(12, after: updateLinkBtn)
         stack.setCustomSpacing(6, after: autoCheck)
         stack.setCustomSpacing(6, after: loginCheck)
         stack.setCustomSpacing(12, after: menuCheck)
+        stack.setCustomSpacing(16, after: hintLabel)
+        stack.setCustomSpacing(16, after: separator3)
+        stack.setCustomSpacing(10, after: aboutTitle)
+        stack.setCustomSpacing(8, after: versionRow)
+        stack.setCustomSpacing(8, after: stateLabel)
+        stack.setCustomSpacing(8, after: bar)
+        stack.setCustomSpacing(8, after: devLabel)
+        stack.setCustomSpacing(4, after: linksRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
+        stackView = stack
 
         content.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -343,10 +377,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             item3.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item4.widthAnchor.constraint(equalTo: stack.widthAnchor),
             separator2.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            hintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            separator3.widthAnchor.constraint(equalTo: stack.widthAnchor),
             stateLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            bar.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linksRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             updateLinkBtn.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
-            hintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
 
         // 根据内容自适应窗口高度（上下各留 22pt）
@@ -454,6 +490,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// 检查更新按钮与小红点的状态
     private func refreshUpdateUI() {
         let c = UpdateChecker.shared
+        if UpdateInstaller.shared.busy {
+            applyUpdateProgressUI()
+            return
+        }
+        hideProgressBarIfNeeded()
         updateButton?.isEnabled = !c.checking
         if c.checking {
             updateButton?.title = "检查中…"
@@ -469,6 +510,103 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             updateDot?.isHidden = true
             updateStateLabel?.isHidden = true
         }
+    }
+
+    /// 下载/安装进度条与状态文字（手动升级与后台静默升级共用）
+    private func applyUpdateProgressUI() {
+        let installer = UpdateInstaller.shared
+        let p = installer.progress
+        guard installer.busy, p.phase != .idle else {
+            hideProgressBarIfNeeded()
+            return
+        }
+
+        updateButton?.title = "正在更新…"
+        updateButton?.isEnabled = false
+        updateDot?.isHidden = true
+        updateStateLabel?.isHidden = false
+
+        let bar = progressBar
+        let wasHidden = bar?.isHidden ?? true
+        if wasHidden {
+            bar?.isHidden = false
+        }
+
+        var text = "正在下载新版本…"
+        switch p.phase {
+        case .downloading:
+            if p.total > 0 {
+                let frac = max(0, min(1, p.fraction))
+                bar?.isIndeterminate = false
+                bar?.stopAnimation(nil)
+                bar?.doubleValue = frac * 100
+                let pct = Int((frac * 100).rounded(.down))
+                let received = ByteCountFormatter.string(fromByteCount: p.received, countStyle: .file)
+                let total = ByteCountFormatter.string(fromByteCount: p.total, countStyle: .file)
+                text = "正在下载新版本 \(pct)%（\(received) / \(total)）"
+            } else {
+                bar?.isIndeterminate = true
+                bar?.doubleValue = 0
+                bar?.startAnimation(nil)
+                if p.received > 0 {
+                    let received = ByteCountFormatter.string(fromByteCount: p.received, countStyle: .file)
+                    text = "正在下载新版本（已下载 \(received)）"
+                } else {
+                    text = "正在连接下载服务器…"
+                }
+            }
+        case .verifying:
+            if bar?.isIndeterminate == false || bar?.isHidden == true {
+                bar?.isIndeterminate = true
+                bar?.doubleValue = 0
+                bar?.startAnimation(nil)
+            }
+            text = "下载完成，正在校验安装包…"
+        case .preparing:
+            if bar?.isIndeterminate == false {
+                bar?.isIndeterminate = true
+                bar?.doubleValue = 0
+                bar?.startAnimation(nil)
+            }
+            text = "校验通过，正在准备新版本…"
+        case .installing:
+            if bar?.isIndeterminate == false {
+                bar?.isIndeterminate = true
+                bar?.doubleValue = 0
+                bar?.startAnimation(nil)
+            }
+            text = "正在替换旧版本，马上重启…"
+        case .idle:
+            break
+        }
+        updateStateLabel?.stringValue = text
+
+        if wasHidden {
+            resizeWindowForContent()
+        }
+    }
+
+    private func hideProgressBarIfNeeded() {
+        guard let bar = progressBar, !bar.isHidden else { return }
+        bar.stopAnimation(nil)
+        bar.isHidden = true
+        resizeWindowForContent()
+    }
+
+    /// 进度条出现/消失后，按内容自适应窗口高度（保持窗口顶部不动）
+    private func resizeWindowForContent() {
+        guard let win = window, let stack = stackView else { return }
+        win.contentView?.layoutSubtreeIfNeeded()
+        let stackHeight = stack.fittingSize.height
+        guard stackHeight > 0 else { return }
+        let targetContentH = stackHeight + 44
+        let oldContent = win.contentRect(forFrameRect: win.frame)
+        let delta = targetContentH - oldContent.height
+        guard abs(delta) > 0.5 else { return }
+        var frame = win.frame
+        frame.origin.y -= delta
+        frame.size.height += delta
+        win.setFrame(frame, display: true, animate: win.isVisible)
     }
 
     // MARK: - 动作
@@ -489,11 +627,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 }
                 return
             }
-            updateButton?.title = "正在更新…"
-            updateButton?.isEnabled = false
-            updateDot?.isHidden = true
-            updateStateLabel?.stringValue = "正在下载并替换新版本，完成后会自动重启…"
-            updateStateLabel?.isHidden = false
+            refreshUpdateUI()
             return
         }
 
