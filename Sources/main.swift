@@ -66,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // 自检入口：--check-update 强制查一次更新源并打印结果（供脚本/排障用）
         if CommandLine.arguments.contains("--check-update") {
-            UpdateChecker.shared.checkIfNeeded(force: true) {
+            UpdateChecker.shared.checkIfNeeded(force: true) { _ in
                 let c = UpdateChecker.shared
                 print("current=\(c.current) latest=\(c.latest) has_update=\(c.hasUpdate) failed=\(c.lastCheckFailed)")
                 print("download=\(c.downloadURL?.absoluteString ?? "nil")")
@@ -92,11 +92,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         handleIconClick(source: "launch")
 
-        // 静默检查更新：启动 6 秒后查一次，24 小时内只查一次；不弹窗、不打扰
+        // 静默检查更新：启动 6 秒后查一次，24 小时内只查一次；不弹窗、不打扰。
+        // 发现新版且开启了自动更新（默认开启）→ 后台直接下载、校验、替换、重启，
+        // 不需要用户先手动退出旧版，也不需要拖 DMG 覆盖。
         if !isDryRun {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-                UpdateChecker.shared.checkIfNeeded()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+                UpdateChecker.shared.checkIfNeeded { didCheck in
+                    guard didCheck, SettingsStore.autoUpdate, UpdateChecker.shared.hasUpdate else { return }
+                    self?.startSilentAutoUpdate()
+                }
             }
+        }
+    }
+
+    /// 后台静默自动更新：无窗口、无弹窗，替换完成后自动重启回新版
+    private func startSilentAutoUpdate() {
+        let c = UpdateChecker.shared
+        if let err = UpdateInstaller.shared.start(silent: true) {
+            log("自动更新未启动：\(err)")
+        } else {
+            log("发现新版本 \(c.latest)，开始静默自动更新")
         }
     }
 

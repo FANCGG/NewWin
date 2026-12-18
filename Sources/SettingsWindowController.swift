@@ -15,6 +15,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var updateDot: NSView?
     private var updateStateLabel: NSTextField?
     private var menuBarCheckbox: NSButton?
+    private var autoUpdateCheckbox: NSButton?
 
     private override init() {
         super.init()
@@ -194,22 +195,30 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         devLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let mailBtn = linkButton(title: "反馈邮箱：fancg0324@gmail.com", action: #selector(openMail))
-        let repoBtn = linkButton(title: "GitHub：github.com/FANCGG/NewWin", action: #selector(openRepo))
-        let linksSpacer = NSView()
-        linksSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        linksSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let linksRow = NSStackView(views: [mailBtn, repoBtn, linksSpacer])
+        let mailSpacer = NSView()
+        mailSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        mailSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let linksRow = NSStackView(views: [mailBtn, mailSpacer])
         linksRow.orientation = .horizontal
         linksRow.spacing = 14
         linksRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let updateURLLabel = NSTextField(labelWithString: "更新地址：\(UpdateChecker.releasesPage)")
-        updateURLLabel.font = NSFont.systemFont(ofSize: 11)
-        updateURLLabel.textColor = NSColor.secondaryLabelColor
-        updateURLLabel.lineBreakMode = .byTruncatingMiddle
-        updateURLLabel.isSelectable = true
-        updateURLLabel.toolTip = UpdateChecker.releasesPage
-        updateURLLabel.translatesAutoresizingMaskIntoConstraints = false
+        // 更新地址只保留这一条（GitHub 仓库链接与它是同一个页面，不再重复展示）
+        let updateLinkBtn = linkButton(
+            title: "更新地址：\(UpdateChecker.releasesPage)",
+            action: #selector(openReleases)
+        )
+        updateLinkBtn.toolTip = "在浏览器中打开更新页"
+        updateLinkBtn.translatesAutoresizingMaskIntoConstraints = false
+
+        let autoCheck = NSButton(
+            checkboxWithTitle: "自动更新（发现新版本自动下载安装，无需手动退出旧版）",
+            target: self,
+            action: #selector(autoUpdateToggled(_:))
+        )
+        autoCheck.font = NSFont.systemFont(ofSize: 12.5)
+        autoCheck.translatesAutoresizingMaskIntoConstraints = false
+        autoUpdateCheckbox = autoCheck
 
         let menuCheck = NSButton(
             checkboxWithTitle: "在菜单栏显示 NewWin 图标（隐藏后右键 Dock 图标仍可打开设置）",
@@ -232,7 +241,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             separator,
             sectionTitle, taglineLabel, item1, item2, item3,
             separator2,
-            aboutTitle, versionRow, stateLabel, devLabel, linksRow, updateURLLabel, menuCheck,
+            aboutTitle, versionRow, stateLabel, devLabel, linksRow, updateLinkBtn, autoCheck, menuCheck,
             hintLabel,
         ])
         stack.orientation = .vertical
@@ -247,8 +256,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.setCustomSpacing(8, after: versionRow)
         stack.setCustomSpacing(8, after: stateLabel)
         stack.setCustomSpacing(8, after: devLabel)
-        stack.setCustomSpacing(10, after: linksRow)
-        stack.setCustomSpacing(12, after: updateURLLabel)
+        stack.setCustomSpacing(4, after: linksRow)
+        stack.setCustomSpacing(12, after: updateLinkBtn)
+        stack.setCustomSpacing(6, after: autoCheck)
         stack.setCustomSpacing(12, after: menuCheck)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -267,7 +277,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             separator2.widthAnchor.constraint(equalTo: stack.widthAnchor),
             stateLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linksRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            updateURLLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            updateLinkBtn.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
             hintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
 
@@ -341,6 +351,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
 
         menuBarCheckbox?.state = SettingsStore.showMenuBarIcon ? .on : .off
+        autoUpdateCheckbox?.state = SettingsStore.autoUpdate ? .on : .off
     }
 
     /// 检查更新按钮与小红点的状态
@@ -394,7 +405,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         updateButton?.isEnabled = false
         updateStateLabel?.stringValue = "正在连接 GitHub…"
         updateStateLabel?.isHidden = false
-        c.checkIfNeeded(force: true) { [weak self] in
+        c.checkIfNeeded(force: true) { [weak self] _ in
             guard let self = self else { return }
             self.refreshUpdateUI()
             if !c.hasUpdate {
@@ -420,14 +431,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    @objc private func openRepo() {
-        if let url = URL(string: UpdateChecker.repoPage) {
-            NSWorkspace.shared.open(url)
-        }
+    @objc private func openReleases() {
+        NSWorkspace.shared.open(UpdateChecker.pageURL)
     }
 
     @objc private func menuBarToggled(_ sender: NSButton) {
         SettingsStore.setShowMenuBarIcon(sender.state == .on)
+    }
+
+    @objc private func autoUpdateToggled(_ sender: NSButton) {
+        SettingsStore.setAutoUpdate(sender.state == .on)
     }
 
     @objc private func chooseFolder() {

@@ -15,9 +15,12 @@ final class UpdateInstaller {
 
     private(set) var busy = false
     private var runner: Process?
+    private var silentMode = false
+    private let logPath = NSHomeDirectory() + "/Library/Logs/NewWinUpdate.log"
 
-    /// 返回 nil = 已开始（随后 App 会自己退出）；否则是给人看的失败原因
-    func start() -> String? {
+    /// 返回 nil = 已开始（随后 App 会自己退出）；否则是给人看的失败原因。
+    /// silent = true 用于后台自动更新：失败时只写日志，不弹任何窗口。
+    func start(silent: Bool = false) -> String? {
         guard !busy else { return "已经在更新了，稍等一下" }
 
         let c = UpdateChecker.shared
@@ -29,6 +32,7 @@ final class UpdateInstaller {
             return "NewWin 所在的 \(parent) 没有写权限，只能手动更新"
         }
 
+        silentMode = silent
         busy = true
         DispatchQueue.global(qos: .userInitiated).async {
             self.prepare(url: url, appPath: appPath)
@@ -44,7 +48,6 @@ final class UpdateInstaller {
         let work = NSTemporaryDirectory() + "newwin-update-" + tag
         // 脚本放在 work 之外：脚本最后要删掉 work，不能把自己一起删了
         let scriptPath = NSTemporaryDirectory() + "newwin-replace-" + tag + ".sh"
-        let logPath = NSHomeDirectory() + "/Library/Logs/NewWinUpdate.log"
         try? fm.createDirectory(atPath: NSHomeDirectory() + "/Library/Logs", withIntermediateDirectories: true)
 
         do {
@@ -181,6 +184,8 @@ final class UpdateInstaller {
 
     private func fail(_ message: String) {
         busy = false
+        appendLog("自动更新中止：\(message)")
+        guard !silentMode else { return }   // 后台静默更新：失败不弹窗，下次启动再试
         DispatchQueue.main.async {
             let alert = NSAlert()
             alert.messageText = "自动更新中止了"
@@ -189,6 +194,21 @@ final class UpdateInstaller {
             alert.addButton(withTitle: "去下载页")
             if alert.runModal() == .alertSecondButtonReturn {
                 NSWorkspace.shared.open(UpdateChecker.pageURL)
+            }
+        }
+    }
+
+    private func appendLog(_ message: String) {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let line = "\(formatter.string(from: Date())) [NewWin] \(message)\n"
+        if let data = line.data(using: .utf8) {
+            if let h = FileHandle(forWritingAtPath: logPath) {
+                h.seekToEndOfFile()
+                h.write(data)
+                try? h.close()
+            } else {
+                try? data.write(to: URL(fileURLWithPath: logPath))
             }
         }
     }

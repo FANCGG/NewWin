@@ -12,6 +12,7 @@ enum SettingsStore {
 
     static let openFolderKey = "openFolderPath"
     static let menuBarIconKey = "showMenuBarIcon"
+    static let autoUpdateKey = "autoUpdate"
 
     // MARK: - 新建窗口打开的文件夹
 
@@ -59,5 +60,18 @@ enum SettingsStore {
     static func setShowMenuBarIcon(_ visible: Bool) {
         UserDefaults.standard.set(visible, forKey: menuBarIconKey)
         NotificationCenter.default.post(name: .newWinMenuBarIconChanged, object: nil)
+    }
+
+    // MARK: - 自动更新
+
+    /// 是否开启静默自动更新：发现新版本后自动下载、校验、替换并重启，无需手动退出旧版。
+    /// 默认开启（NewWin 重启无感，不会有窗口打断）。
+    static var autoUpdate: Bool {
+        if UserDefaults.standard.object(forKey: autoUpdateKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: autoUpdateKey)
+    }
+
+    static func setAutoUpdate(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: autoUpdateKey)
     }
 }

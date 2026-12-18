@@ -10,7 +10,6 @@ final class UpdateChecker {
     private static let ghOwner = "FANCGG"
     private static let ghRepo = "NewWin"
 
-    static var repoPage: String { "https://github.com/\(ghOwner)/\(ghRepo)" }
     static var releasesPage: String { "https://github.com/\(ghOwner)/\(ghRepo)/releases/latest" }
     static let pageURL = URL(string: releasesPage)!
 
@@ -22,6 +21,10 @@ final class UpdateChecker {
 
     private let d = UserDefaults.standard
     private let lock = NSLock()
+
+    /// 测试/自检模式（NEWWIN_UPDATE_FEED 覆盖更新源，或 --check-update 命令行自检）：
+    /// 结果只留在内存里，不读也不写 UserDefaults，避免假版本号污染正式安装。
+    private let persistCache: Bool
 
     private(set) var latest = ""
     private(set) var downloadPath = ""      // 完整下载地址（GitHub Release 资产）
@@ -43,18 +46,25 @@ final class UpdateChecker {
     }
 
     private init() {
+        let args = CommandLine.arguments
+        let hasFeedOverride = ProcessInfo.processInfo.environment["NEWWIN_UPDATE_FEED"] != nil
+        let isCLICheck = args.contains("--check-update")
+        persistCache = !hasFeedOverride && !isCLICheck
+
+        guard persistCache else { return }
         latest = d.string(forKey: "update.latest") ?? ""
         downloadPath = d.string(forKey: "update.download") ?? ""
         remoteSHA256 = d.string(forKey: "update.sha256") ?? ""
         checkedAt = d.double(forKey: "update.checkedAt")
     }
 
-    /// force = false 时 24 小时内只查一次
-    func checkIfNeeded(force: Bool = false, done: (() -> Void)? = nil) {
+    /// force = false 时 24 小时内只查一次。
+    /// done 的参数：本次是否真的联网查了一次（缓存命中直接跳过时为 false）。
+    func checkIfNeeded(force: Bool = false, done: ((Bool) -> Void)? = nil) {
         lock.lock()
-        if checking { lock.unlock(); done?(); return }
+        if checking { lock.unlock(); done?(false); return }
         if !force, Date().timeIntervalSince1970 - checkedAt < 24 * 3600 {
-            lock.unlock(); done?(); return
+            lock.unlock(); done?(false); return
         }
         checking = true
         lock.unlock()
@@ -69,18 +79,18 @@ final class UpdateChecker {
             self.lock.lock()
             self.lastCheckFailed = !ok
             self.lock.unlock()
-            self.finish(done)
+            self.finish(ok, done)
         }
     }
 
-    private func finish(_ done: (() -> Void)?) {
+    private func finish(_ didCheck: Bool, _ done: ((Bool) -> Void)?) {
         lock.lock()
         checking = false
         checkedAt = Date().timeIntervalSince1970
         lock.unlock()
-        d.set(checkedAt, forKey: "update.checkedAt")
+        if persistCache { d.set(checkedAt, forKey: "update.checkedAt") }
         notifyStateChanged()
-        DispatchQueue.main.async { done?() }
+        DispatchQueue.main.async { done?(didCheck) }
     }
 
     private func notifyStateChanged() {
@@ -123,9 +133,11 @@ final class UpdateChecker {
         remoteSHA256 = sha
         lock.unlock()
 
-        d.set(tag, forKey: "update.latest")
-        d.set(url, forKey: "update.download")
-        d.set(sha, forKey: "update.sha256")
+        if persistCache {
+            d.set(tag, forKey: "update.latest")
+            d.set(url, forKey: "update.download")
+            d.set(sha, forKey: "update.sha256")
+        }
         return true
     }
 
