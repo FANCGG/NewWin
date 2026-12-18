@@ -1,0 +1,88 @@
+#!/bin/bash
+# 把当前 dist/NewWin-<版本>.dmg 发到 GitHub Releases。
+#
+# 用法：
+#   GH_TOKEN=ghp_xxx bash tools/gh-release.sh          # 版本号取自 Info.plist
+#   GH_TOKEN=ghp_xxx bash tools/gh-release.sh 1.5      # 或显式指定
+#
+# 前提：已经跑过 build.sh，dist/ 里有对应 DMG。
+# 令牌只从环境变量读，不落盘、不进 git。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+OWNER="FANCGG"
+REPO="NewWin"
+VER="${1:-$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)}"
+DMG="dist/NewWin-${VER}.dmg"
+TAG="v${VER}"
+
+[ -n "${GH_TOKEN:-}" ] || { echo "缺少 GH_TOKEN 环境变量"; exit 1; }
+[ -f "$DMG" ] || { echo "找不到 $DMG，先跑 build.sh"; exit 1; }
+
+SHA=$(shasum -a 256 "$DMG" | cut -d' ' -f1)
+SIZE=$(du -h "$DMG" | cut -f1 | tr -d ' ')
+echo "==> 发布 ${TAG}   ${SIZE}   sha256=${SHA:0:16}..."
+
+python3 - "$VER" "$SHA" "${NEWWIN_CHANGES:-}" <<'PY'
+import json, sys
+ver, sha = sys.argv[1], sys.argv[2]
+changes = sys.argv[3].strip() if len(sys.argv) > 3 else ""
+lines = []
+if changes:
+    lines += ["## 本次更新", "", changes, ""]
+lines += [
+    "## 安装", "",
+    "1. 下载 `NewWin-%s.dmg`，双击打开，把 NewWin 拖进「应用程序」" % ver,
+    "2. 首次打开如果提示「无法验证开发者」：右键点 NewWin → 选「打开」",
+    "3. 首次点击图标时按提示允许 NewWin 控制访达",
+    "",
+    "## 校验", "", "```", "SHA-256: %s" % sha, "```", "",
+    "开发者：大脑袋饭同学 · 反馈邮箱：fancg0324@gmail.com",
+]
+json.dump({"tag_name": "v%s" % ver, "name": "NewWin %s" % ver, "body": "\n".join(lines),
+           "draft": False, "prerelease": False},
+          open('/tmp/newwin-rel.json', 'w'), ensure_ascii=False)
+PY
+
+REL_ID=$(curl -sS --max-time 60 -X POST \
+  -H "Authorization: Bearer $GH_TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  -H "Content-Type: application/json" \
+  "https://api.github.com/repos/$OWNER/$REPO/releases" \
+  --data-binary @/tmp/newwin-rel.json \
+  | python3 -c "import sys,json;d=json.load(sys.stdin);print(d.get('id') or '')")
+
+[ -n "$REL_ID" ] || { echo "创建 Release 失败（可能该 tag 已存在）"; exit 1; }
+echo "==> Release id=${REL_ID}，上传 DMG"
+
+# 上传要重试，而且必须核对 state=uploaded / size 非空。
+UPLOAD_OK=0
+for attempt in 1 2 3; do
+  curl -sS --http1.1 --max-time 600 -X POST \
+    -H "Authorization: Bearer $GH_TOKEN" \
+    -H "Accept: application/vnd.github+json" \
+    -H "Content-Type: application/octet-stream" \
+    --data-binary @"$DMG" \
+    "https://uploads.github.com/repos/$OWNER/$REPO/releases/$REL_ID/assets?name=$(basename "$DMG")" \
+    -o /tmp/newwin-asset.json || true
+
+  if python3 - <<'PY'
+import json, sys
+try:
+    d = json.load(open('/tmp/newwin-asset.json'))
+except Exception:
+    sys.exit(1)
+ok = d.get('state') == 'uploaded' and d.get('size')
+print('==> 资产:', d.get('name'), d.get('size'), d.get('state'))
+print('==> 校验:', d.get('digest', '(无)'))
+print('==> 下载:', d.get('browser_download_url'))
+sys.exit(0 if ok else 1)
+PY
+  then UPLOAD_OK=1; break; fi
+  echo "（第 $attempt 次上传没成功，5 秒后重试）"
+  sleep 5
+done
+
+[ "$UPLOAD_OK" = "1" ] || { echo "!! DMG 上传失败：Release 已建但没有安装包，请删掉该 Release 重发"; exit 1; }
+
+echo "==> 完成。发布地址 https://github.com/${OWNER}/${REPO}/releases/latest"

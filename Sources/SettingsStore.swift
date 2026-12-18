@@ -1,0 +1,63 @@
+import Foundation
+
+extension Notification.Name {
+    /// 菜单栏图标显示偏好变化（设置窗口 → AppDelegate）
+    static let newWinMenuBarIconChanged = Notification.Name("NewWinMenuBarIconChanged")
+    /// 检查更新状态变化（UpdateChecker → 设置窗口刷新按钮/红点）
+    static let newWinUpdateStateChanged = Notification.Name("NewWinUpdateStateChanged")
+}
+
+/// 软件配置读写，统一存在 UserDefaults（domain: com.fancg.newwin）。
+enum SettingsStore {
+
+    static let openFolderKey = "openFolderPath"
+    static let menuBarIconKey = "showMenuBarIcon"
+
+    // MARK: - 新建窗口打开的文件夹
+
+    /// 默认文件夹：用户主目录
+    static var defaultFolderURL: URL {
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+    }
+
+    /// 用户自定义的路径（已展开 ~），未设置则为 nil
+    static var savedFolderPath: String? {
+        guard let p = UserDefaults.standard.string(forKey: openFolderKey), !p.isEmpty else { return nil }
+        return (p as NSString).expandingTildeInPath
+    }
+
+    static func isValidDirectory(_ path: String) -> Bool {
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isDir)
+        return exists && isDir.boolValue
+    }
+
+    /// 实际生效的文件夹：自定义有效路径优先，否则回退到用户主目录
+    static var currentFolderURL: URL {
+        if let p = savedFolderPath, isValidDirectory(p) {
+            return URL(fileURLWithPath: p, isDirectory: true)
+        }
+        return defaultFolderURL
+    }
+
+    static func save(folderURL: URL) {
+        UserDefaults.standard.set(folderURL.path, forKey: openFolderKey)
+    }
+
+    static func reset() {
+        UserDefaults.standard.removeObject(forKey: openFolderKey)
+    }
+
+    // MARK: - 菜单栏图标
+
+    /// 是否显示菜单栏常驻图标，默认显示；隐藏后不影响使用（右键 Dock 图标仍可打开设置）
+    static var showMenuBarIcon: Bool {
+        if UserDefaults.standard.object(forKey: menuBarIconKey) == nil { return true }
+        return UserDefaults.standard.bool(forKey: menuBarIconKey)
+    }
+
+    static func setShowMenuBarIcon(_ visible: Bool) {
+        UserDefaults.standard.set(visible, forKey: menuBarIconKey)
+        NotificationCenter.default.post(name: .newWinMenuBarIconChanged, object: nil)
+    }
+}

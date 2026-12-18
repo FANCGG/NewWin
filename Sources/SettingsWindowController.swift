@@ -1,0 +1,458 @@
+import AppKit
+
+/// NewWin 的设置窗口：文件夹设置、功能特点说明、关于（版本/开发者/反馈/更新）。
+/// 入口：菜单栏 NewWin 图标 →「设置…」，或右键 Dock 图标 →「设置…」，或应用菜单 ⌘,。
+final class SettingsWindowController: NSObject, NSWindowDelegate {
+
+    static let shared = SettingsWindowController()
+
+    private var window: NSWindow?
+    private let pathLabel = NSTextField(labelWithString: "")
+    private let statusLabel = NSTextField(labelWithString: "")
+    private var resetButton: NSButton?
+
+    private var updateButton: NSButton?
+    private var updateDot: NSView?
+    private var updateStateLabel: NSTextField?
+    private var menuBarCheckbox: NSButton?
+
+    private override init() {
+        super.init()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateStateChanged),
+            name: .newWinUpdateStateChanged,
+            object: nil
+        )
+    }
+
+    @objc private func updateStateChanged() {
+        guard window?.isVisible == true else { return }
+        refreshUpdateUI()
+    }
+
+    // MARK: - 显示
+
+    func show() {
+        let win = window ?? makeWindow()
+        window = win
+        refresh()
+        refreshUpdateUI()
+        if #available(macOS 14.0, *) {
+            NSApp.activate()
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        win.center()
+        win.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - 构建界面
+
+    private func makeWindow() -> NSWindow {
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 208),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        w.title = "NewWin 设置"
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+
+        guard let content = w.contentView else { return w }
+
+        // ── 设置区：新建窗口打开的文件夹 ──
+        let titleLabel = NSTextField(labelWithString: "点击图标新建访达窗口时，打开这个文件夹：")
+        titleLabel.font = NSFont.systemFont(ofSize: 13)
+
+        let box = NSBox()
+        box.boxType = .custom
+        box.cornerRadius = 8
+        box.borderWidth = 1
+        box.borderColor = NSColor.separatorColor
+        box.fillColor = NSColor.controlBackgroundColor
+        box.contentViewMargins = .zero
+        box.translatesAutoresizingMaskIntoConstraints = false
+        if let boxContent = box.contentView {
+            pathLabel.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+            pathLabel.lineBreakMode = .byTruncatingMiddle
+            pathLabel.isSelectable = true
+            pathLabel.translatesAutoresizingMaskIntoConstraints = false
+            boxContent.addSubview(pathLabel)
+            NSLayoutConstraint.activate([
+                box.heightAnchor.constraint(equalToConstant: 36),
+                pathLabel.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor, constant: 10),
+                pathLabel.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor, constant: -10),
+                pathLabel.centerYAnchor.constraint(equalTo: boxContent.centerYAnchor),
+            ])
+        }
+
+        statusLabel.font = NSFont.systemFont(ofSize: 11)
+        statusLabel.textColor = NSColor.secondaryLabelColor
+        statusLabel.lineBreakMode = .byWordWrapping
+        statusLabel.maximumNumberOfLines = 2
+
+        let chooseButton = NSButton(title: "选择文件夹…", target: self, action: #selector(chooseFolder))
+        chooseButton.bezelStyle = .rounded
+
+        let reset = NSButton(title: "恢复默认", target: self, action: #selector(resetToDefault))
+        reset.bezelStyle = .rounded
+        resetButton = reset
+
+        let doneButton = NSButton(title: "完成", target: self, action: #selector(closeSettings))
+        doneButton.bezelStyle = .rounded
+        doneButton.keyEquivalent = "\r"
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+
+        let buttonRow = NSStackView(views: [chooseButton, reset, spacer, doneButton])
+        buttonRow.orientation = .horizontal
+        buttonRow.spacing = 8
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+
+        // ── 分隔线 1 ──
+        let separator = NSBox()
+        separator.boxType = .separator
+        separator.translatesAutoresizingMaskIntoConstraints = false
+
+        // ── 说明区：功能特点 ──
+        let sectionTitle = NSTextField(labelWithString: "功能特点")
+        sectionTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        sectionTitle.translatesAutoresizingMaskIntoConstraints = false
+
+        let taglineLabel = NSTextField(labelWithString: "NewWin = 访达的「再来一个窗口」按钮")
+        taglineLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        taglineLabel.textColor = NSColor.labelColor
+        taglineLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let item1 = featureItem(
+            title: "自动判断：",
+            body: "访达窗口在屏幕最前时，点图标直接新开一个访达窗口；访达不在前台时，把已有窗口调到最前，一个窗口都没有才新建。"
+        )
+        let item2 = featureItem(
+            title: "打开哪个文件夹由你决定：",
+            body: "默认是用户主目录（点访达图标看到的文件夹），可在上方改成任意文件夹；路径失效时自动回退。"
+        )
+        let item3 = featureItem(
+            title: "真正的访达窗口：",
+            body: "只负责窗口调度，不模拟访达；标签页、侧边栏、拖拽、快捷键与访达完全一致。"
+        )
+
+        // ── 分隔线 2 ──
+        let separator2 = NSBox()
+        separator2.boxType = .separator
+        separator2.translatesAutoresizingMaskIntoConstraints = false
+
+        // ── 关于区 ──
+        let aboutTitle = NSTextField(labelWithString: "关于")
+        aboutTitle.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+        aboutTitle.translatesAutoresizingMaskIntoConstraints = false
+
+        // 版本号只在 Info.plist 维护一份，界面运行时读取
+        let shortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let versionLabel = NSTextField(labelWithString: "版本 \(shortVersion)")
+        versionLabel.font = NSFont.boldSystemFont(ofSize: 13)
+        versionLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let upBtn = NSButton(title: "检查更新", target: self, action: #selector(checkUpdateTapped))
+        upBtn.bezelStyle = .rounded
+        upBtn.font = NSFont.systemFont(ofSize: 11.5)
+        upBtn.controlSize = .small
+        updateButton = upBtn
+
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.backgroundColor = NSColor.systemRed.cgColor
+        dot.layer?.cornerRadius = 3.5
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.widthAnchor.constraint(equalToConstant: 7).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 7).isActive = true
+        dot.isHidden = true
+        updateDot = dot
+
+        let versionRow = NSStackView(views: [versionLabel, upBtn, dot])
+        versionRow.orientation = .horizontal
+        versionRow.spacing = 8
+        versionRow.alignment = .centerY
+        versionRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let stateLabel = NSTextField(labelWithString: "")
+        stateLabel.font = NSFont.systemFont(ofSize: 11.5)
+        stateLabel.textColor = NSColor.secondaryLabelColor
+        stateLabel.lineBreakMode = .byWordWrapping
+        stateLabel.maximumNumberOfLines = 2
+        stateLabel.isHidden = true
+        stateLabel.translatesAutoresizingMaskIntoConstraints = false
+        updateStateLabel = stateLabel
+
+        let devLabel = NSTextField(labelWithString: "开发者：大脑袋饭同学")
+        devLabel.font = NSFont.systemFont(ofSize: 12)
+        devLabel.textColor = NSColor.secondaryLabelColor
+        devLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let mailBtn = linkButton(title: "反馈邮箱：fancg0324@gmail.com", action: #selector(openMail))
+        let repoBtn = linkButton(title: "GitHub：github.com/FANCGG/NewWin", action: #selector(openRepo))
+        let linksSpacer = NSView()
+        linksSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        linksSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let linksRow = NSStackView(views: [mailBtn, repoBtn, linksSpacer])
+        linksRow.orientation = .horizontal
+        linksRow.spacing = 14
+        linksRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let updateURLLabel = NSTextField(labelWithString: "更新地址：\(UpdateChecker.releasesPage)")
+        updateURLLabel.font = NSFont.systemFont(ofSize: 11)
+        updateURLLabel.textColor = NSColor.secondaryLabelColor
+        updateURLLabel.lineBreakMode = .byTruncatingMiddle
+        updateURLLabel.isSelectable = true
+        updateURLLabel.toolTip = UpdateChecker.releasesPage
+        updateURLLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let menuCheck = NSButton(
+            checkboxWithTitle: "在菜单栏显示 NewWin 图标（隐藏后右键 Dock 图标仍可打开设置）",
+            target: self,
+            action: #selector(menuBarToggled(_:))
+        )
+        menuCheck.font = NSFont.systemFont(ofSize: 12.5)
+        menuCheck.translatesAutoresizingMaskIntoConstraints = false
+        menuBarCheckbox = menuCheck
+
+        // ── 底部灰色提示：首次授权与入口 ──
+        let hintLabel = NSTextField(wrappingLabelWithString: "首次点击图标时，系统会询问是否允许 NewWin 控制访达，请点「允许」；NewWin 只调用访达打开窗口，不读取也不上传任何文件。要修改设置或退出 NewWin，点屏幕右上角菜单栏的 NewWin 图标，或右键 Dock 图标。")
+        hintLabel.font = NSFont.systemFont(ofSize: 11)
+        hintLabel.textColor = NSColor.secondaryLabelColor
+        hintLabel.maximumNumberOfLines = 3
+        hintLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [
+            titleLabel, box, statusLabel, buttonRow,
+            separator,
+            sectionTitle, taglineLabel, item1, item2, item3,
+            separator2,
+            aboutTitle, versionRow, stateLabel, devLabel, linksRow, updateURLLabel, menuCheck,
+            hintLabel,
+        ])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 10
+        stack.setCustomSpacing(14, after: statusLabel)
+        stack.setCustomSpacing(18, after: buttonRow)
+        stack.setCustomSpacing(16, after: separator)
+        stack.setCustomSpacing(16, after: item3)
+        stack.setCustomSpacing(16, after: separator2)
+        stack.setCustomSpacing(10, after: aboutTitle)
+        stack.setCustomSpacing(8, after: versionRow)
+        stack.setCustomSpacing(8, after: stateLabel)
+        stack.setCustomSpacing(8, after: devLabel)
+        stack.setCustomSpacing(10, after: linksRow)
+        stack.setCustomSpacing(12, after: updateURLLabel)
+        stack.setCustomSpacing(12, after: menuCheck)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            box.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            buttonRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            separator.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            item1.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            item2.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            item3.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            separator2.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            stateLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            linksRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            updateURLLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            hintLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
+
+        // 根据内容自适应窗口高度（上下各留 22pt）
+        content.layoutSubtreeIfNeeded()
+        let stackHeight = stack.fittingSize.height
+        if stackHeight > 0 {
+            w.setContentSize(NSSize(width: 540, height: stackHeight + 44))
+        }
+
+        return w
+    }
+
+    /// 一条功能说明：圆点 + 小标题（深色加粗） + 正文（灰色），整体自动换行
+    private func featureItem(title: String, body: String) -> NSTextField {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = 2
+        paragraph.paragraphSpacing = 1
+
+        let text = NSMutableAttributedString()
+        for (part, font, color) in [
+            ("• ", NSFont.systemFont(ofSize: 12, weight: .semibold), NSColor.labelColor),
+            (title, NSFont.systemFont(ofSize: 12, weight: .semibold), NSColor.labelColor),
+            (body, NSFont.systemFont(ofSize: 12), NSColor.secondaryLabelColor),
+        ] {
+            text.append(NSAttributedString(string: part, attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: paragraph,
+            ]))
+        }
+
+        let label = NSTextField(labelWithAttributedString: text)
+        label.maximumNumberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        label.isSelectable = false
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }
+
+    /// 无边框链接样式按钮
+    private func linkButton(title: String, action: Selector) -> NSButton {
+        let button = NSButton(title: "", target: self, action: action)
+        button.isBordered = false
+        button.setButtonType(.momentaryChange)
+        button.attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: 12),
+            .foregroundColor: NSColor.linkColor,
+        ])
+        button.translatesAutoresizingMaskIntoConstraints = false
+        return button
+    }
+
+    // MARK: - 刷新显示
+
+    private func refresh() {
+        let current = SettingsStore.currentFolderURL
+        pathLabel.stringValue = current.path
+        pathLabel.toolTip = current.path
+
+        if let saved = SettingsStore.savedFolderPath {
+            if SettingsStore.isValidDirectory(saved) {
+                statusLabel.stringValue = "已自定义位置；点击「恢复默认」可改回用户主目录（\(SettingsStore.defaultFolderURL.path)）"
+            } else {
+                statusLabel.stringValue = "原来设置的文件夹已不存在（\(saved)），当前临时使用用户主目录，请重新选择。"
+            }
+            resetButton?.isEnabled = true
+        } else {
+            statusLabel.stringValue = "默认位置：用户主目录（\(SettingsStore.defaultFolderURL.path)）"
+            resetButton?.isEnabled = false
+        }
+
+        menuBarCheckbox?.state = SettingsStore.showMenuBarIcon ? .on : .off
+    }
+
+    /// 检查更新按钮与小红点的状态
+    private func refreshUpdateUI() {
+        let c = UpdateChecker.shared
+        updateButton?.isEnabled = !c.checking
+        if c.checking {
+            updateButton?.title = "检查中…"
+            return
+        }
+        if c.hasUpdate {
+            updateButton?.title = "升级到 \(c.latest)"
+            updateDot?.isHidden = false
+            updateStateLabel?.stringValue = "发现新版本 \(c.latest)：点「升级到 \(c.latest)」自动下载、替换并重启。"
+            updateStateLabel?.isHidden = false
+        } else {
+            updateButton?.title = "检查更新"
+            updateDot?.isHidden = true
+            updateStateLabel?.isHidden = true
+        }
+    }
+
+    // MARK: - 动作
+
+    @objc private func checkUpdateTapped() {
+        let c = UpdateChecker.shared
+
+        // 已知有新版：直接下载并自动替换（会自己退出再重开），不经过浏览器
+        if c.hasUpdate {
+            if let err = UpdateInstaller.shared.start() {
+                let alert = NSAlert()
+                alert.messageText = "这个版本没法自动装"
+                alert.informativeText = err + "\n\n点「去下载页」手动装一次也行。"
+                alert.addButton(withTitle: "去下载页")
+                alert.addButton(withTitle: "取消")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    NSWorkspace.shared.open(UpdateChecker.pageURL)
+                }
+                return
+            }
+            updateButton?.title = "正在更新…"
+            updateButton?.isEnabled = false
+            updateDot?.isHidden = true
+            updateStateLabel?.stringValue = "正在下载并替换新版本，完成后会自动重启…"
+            updateStateLabel?.isHidden = false
+            return
+        }
+
+        // 手动检查：强制请求一次更新源并给出结果
+        updateButton?.title = "检查中…"
+        updateButton?.isEnabled = false
+        updateStateLabel?.stringValue = "正在连接 GitHub…"
+        updateStateLabel?.isHidden = false
+        c.checkIfNeeded(force: true) { [weak self] in
+            guard let self = self else { return }
+            self.refreshUpdateUI()
+            if !c.hasUpdate {
+                if c.lastCheckFailed {
+                    self.updateStateLabel?.stringValue = "检查失败，请确认网络能访问 api.github.com 后再试。"
+                } else {
+                    self.updateStateLabel?.stringValue = "已是最新版本（\(c.current)）。"
+                }
+                self.updateStateLabel?.isHidden = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self = self else { return }
+                    if !UpdateChecker.shared.hasUpdate && !UpdateChecker.shared.checking {
+                        self.updateStateLabel?.isHidden = true
+                    }
+                }
+            }
+        }
+    }
+
+    @objc private func openMail() {
+        if let url = URL(string: "mailto:fancg0324@gmail.com") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func openRepo() {
+        if let url = URL(string: UpdateChecker.repoPage) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func menuBarToggled(_ sender: NSButton) {
+        SettingsStore.setShowMenuBarIcon(sender.state == .on)
+    }
+
+    @objc private func chooseFolder() {
+        guard let win = window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.prompt = "选择"
+        panel.message = "选择新建访达窗口时要打开的文件夹"
+        panel.directoryURL = SettingsStore.currentFolderURL
+        panel.beginSheetModal(for: win) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            SettingsStore.save(folderURL: url)
+            self?.refresh()
+        }
+    }
+
+    @objc private func resetToDefault() {
+        SettingsStore.reset()
+        refresh()
+    }
+
+    @objc private func closeSettings() {
+        window?.performClose(nil)
+    }
+}
