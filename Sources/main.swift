@@ -183,6 +183,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "隐藏 NewWin", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "退出 NewWin", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        // 「窗口」菜单：没有它，系统自带的 ⌘W（关闭窗口）和 ⌘M（最小化）就没有菜单项承载，
+        // 在设置窗口里按 ⌘W 会毫无反应。action 走响应链，由 key window 自己执行关闭。
+        let windowItem = NSMenuItem()
+        mainMenu.addItem(windowItem)
+        let windowMenu = NSMenu(title: "窗口")
+        windowItem.submenu = windowMenu
+        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        NSApp.windowsMenu = windowMenu
+
         NSApp.mainMenu = mainMenu
     }
 
