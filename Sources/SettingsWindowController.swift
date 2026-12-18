@@ -61,6 +61,22 @@ private final class LinkButton: NSButton {
         ]
         attributedTitle = NSAttributedString(string: plainTitle, attributes: attrs)
         invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    /// 宽度/高度只按文字本身算（上下留 2px 给下划线，避免被裁）。
+    override var intrinsicContentSize: NSSize {
+        let s = attributedTitle.size()
+        return NSSize(width: ceil(s.width) + 1, height: ceil(s.height) + 4)
+    }
+
+    /// NSButton 自带的标题绘制会按单元格边框内缩几像素，导致这两行比上面的 NSTextField 文案偏右；
+    /// 这里自己从 x = 0 绘制，保证与上方正文严格左对齐。
+    override func draw(_ dirtyRect: NSRect) {
+        let title = attributedTitle
+        let s = title.size()
+        let y = floor((bounds.height - s.height) / 2)
+        title.draw(at: NSPoint(x: 0, y: y))
     }
 }
 
@@ -513,6 +529,47 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// 灰色带下划线的可点击文字链接（悬停变手型并加深）
     private func linkButton(title: String, action: Selector) -> NSButton {
         LinkButton(title: title, target: self, action: action)
+    }
+
+    /// 自检用：返回设置窗口里以指定文字开头的控件（文本框 / 链接按钮）的窗口坐标左边缘 minX。
+    /// 用途：核对「开发者 / 反馈邮箱 / 更新地址」这组文字是否严格左对齐（NSButton 自带绘制会有几像素内缩）。
+    func textLeftEdges(prefixes: [String]) -> [String: CGFloat] {
+        var result: [String: CGFloat] = [:]
+        guard let content = window?.contentView else { return result }
+        content.layoutSubtreeIfNeeded()
+        func visit(_ v: NSView) {
+            var text: String?
+            var edge: CGFloat = 0
+            if let tf = v as? NSTextField {
+                text = tf.stringValue
+                // NSTextField 的文字绘制起点 = alignment rect 左边缘（frame.minX + alignmentRectInsets.left）
+                edge = v.convert(v.bounds, to: nil).minX + v.alignmentRectInsets.left
+            } else if let btn = v as? NSButton {
+                text = btn.attributedTitle.string
+                // LinkButton 在 draw 里直接从 x = 0 画文字；普通按钮不在本自检关注范围
+                if v is LinkButton { edge = v.convert(v.bounds, to: nil).minX }
+            }
+            if let t = text {
+                for p in prefixes where t.hasPrefix(p) {
+                    result[p] = edge
+                }
+            }
+            for sub in v.subviews { visit(sub) }
+        }
+        visit(content)
+        return result
+    }
+
+    /// 自检用：把当前设置窗口内容渲染成 PNG 存到指定路径（核对文字对齐、间距等视觉细节）
+    @discardableResult
+    func writeSnapshot(to path: String) -> Bool {
+        guard let content = window?.contentView else { return false }
+        content.layoutSubtreeIfNeeded()
+        content.displayIfNeeded()
+        guard let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { return false }
+        content.cacheDisplay(in: content.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return false }
+        return (try? png.write(to: URL(fileURLWithPath: path))) != nil
     }
 
     // MARK: - 刷新显示

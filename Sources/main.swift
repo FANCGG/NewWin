@@ -76,6 +76,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(missing.isEmpty ? 0 : 1)
         }
 
+        // 自检入口：--selftest-settings 核对「开发者 / 反馈邮箱 / 更新地址」三行左对齐
+        if CommandLine.arguments.contains("--selftest-settings") {
+            SettingsWindowController.shared.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                let prefixes = ["开发者：", "反馈邮箱：", "更新地址："]
+                let edges = SettingsWindowController.shared.textLeftEdges(prefixes: prefixes)
+                let vals = prefixes.compactMap { edges[$0] }
+                let report = prefixes.map { p in
+                    "\(p)minX=\(edges[p].map { String(format: "%.2f", $0) } ?? "nil")"
+                }
+                print(report.joined(separator: " "))
+                let out = "/tmp/NewWin-settings-selftest.png"
+                let shot = SettingsWindowController.shared.writeSnapshot(to: out)
+                print("snapshot=" + (shot ? out : "failed"))
+                let aligned = vals.count == prefixes.count && ((vals.max() ?? 0) - (vals.min() ?? 0) < 0.6)
+                print(aligned ? "PASS 关于区文字左边缘对齐" : "FAIL 左边缘未对齐")
+                fflush(stdout)
+                exit(aligned ? 0 : 1)
+            }
+            return
+        }
+
         // 自检入口：--selftest-dock 核对辅助功能权限与 Dock 访达图标命中测试（排障用）
         if CommandLine.arguments.contains("--selftest-dock") {
             let r = DockClickWatcher.diagnose()
