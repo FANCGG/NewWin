@@ -2,9 +2,10 @@ import AppKit
 import CoreGraphics
 
 // NewWin
-// 点击图标（含冷启动 / 再次点击 Dock 图标）时：
-//   1. 若点击前访达在前台        → 新建一个访达窗口
-//   2. 否则                      → 激活已有访达窗口；若一个窗口都没有 → 新建一个
+// Dock 上只留访达一个图标：NewWin 常驻后台（无 Dock 图标，可留一个菜单栏小图标），
+// 监听对 Dock 上「访达」图标的点击，按下面的规则补窗口：
+//   1. 点击前访达在屏幕最前        → 新建一个访达窗口（核心）
+//   2. 否则                        → 交给系统默认行为：唤起已有访达窗口；一个窗口都没有时系统会新建
 // 窗口本身全部是真正的访达窗口，其余功能与访达完全一致。
 
 /// 标准「编辑」菜单的响应链动作（由当前第一响应者如 NSTextView 实现）
@@ -20,14 +21,14 @@ import CoreGraphics
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let finderBundleID = "com.apple.finder"
-    private var myBundleID: String { Bundle.main.bundleIdentifier ?? "com.fancg.newwin" }
-
-    /// 最近一次处于前台的非自身应用（用于判断“点击前访达是否在前台”）
-    private var lastExternalBundleID: String?
     private var handledLaunch = false
     private var isDryRun = false
     private var isSettingsLaunch = false
     private var statusItem: NSStatusItem?
+
+    private var dockWatcher: DockClickWatcher?
+    private var permissionTimer: Timer?
+    private var lastTrustedState: Bool?
 
     // MARK: - 生命周期
 
@@ -45,29 +46,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: .newWinMenuBarIconChanged,
             object: nil
         )
-
-        // 在任何激活发生之前，记录点击图标那一刻的前台应用
-        if let front = NSWorkspace.shared.frontmostApplication,
-           front.bundleIdentifier != myBundleID {
-            lastExternalBundleID = front.bundleIdentifier
-        }
-        log("willFinish: 点击前的前台应用 = \(lastExternalBundleID ?? "nil")")
-
-        // 持续跟踪系统前台应用（忽略自己），供后续点击 Dock 图标时判断
-        NSWorkspace.shared.notificationCenter.addObserver(
-            self,
-            selector: #selector(activeApplicationChanged(_:)),
-            name: NSWorkspace.didActivateApplicationNotification,
-            object: nil
-        )
-    }
-
-    @objc private func activeApplicationChanged(_ note: Notification) {
-        guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bid = app.bundleIdentifier,
-              bid != myBundleID else { return }
-        lastExternalBundleID = bid
-        log("前台应用 -> \(bid)")
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -84,19 +62,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             var keys: [String: String] = [:]
             for top in NSApp.mainMenu?.items ?? [] {
                 for it in top.submenu?.items ?? [] where !it.keyEquivalent.isEmpty {
-                    keys[it.keyEquivalent + "|" + String(it.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]).rawValue)] = it.title
+                    let mask = it.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]).rawValue
+                    keys[it.keyEquivalent + "|" + String(mask)] = it.title
                 }
             }
             var missing: [String] = []
             for (name, key) in required {
-                let mods: NSEvent.ModifierFlags = [.command]
-                let k = key + "|" + String(mods.rawValue)
-                if keys[k] == nil { missing.append(name) } 
+                if keys[key + "|" + String(NSEvent.ModifierFlags.command.rawValue)] == nil { missing.append(name) }
             }
             print("menu keys: " + keys.keys.sorted().joined(separator: ", "))
             print(missing.isEmpty ? "PASS 标准快捷键菜单项齐全" : "FAIL 缺少: " + missing.joined(separator: ", "))
             fflush(stdout)
             exit(missing.isEmpty ? 0 : 1)
+        }
+
+        // 自检入口：--selftest-dock 核对辅助功能权限与 Dock 访达图标命中测试（排障用）
+        if CommandLine.arguments.contains("--selftest-dock") {
+            let r = DockClickWatcher.diagnose()
+            print(r.text)
+            fflush(stdout)
+            exit(r.ok ? 0 : 1)
         }
 
         // 自检入口：--check-update 强制查一次更新源并打印结果（供脚本/排障用）
@@ -120,22 +105,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         UpdateInstaller.shared.cleanStale()
 
+        if isDryRun {
+            log("dry-run：不启动监听、不执行窗口动作")
+            return
+        }
+
+        startDockWatcher()
+
         if isSettingsLaunch {
-            // 调试/直达入口：--settings 直接打开设置窗口，不触发窗口逻辑
+            // 调试/直达入口：--settings 直接打开设置窗口
             SettingsWindowController.shared.show()
             return
         }
-        handleIconClick(source: "launch")
+
+        // 还没拿到「辅助功能」权限：把设置窗口亮出来并弹出授权引导，
+        // 否则软件在后台没有 Dock 图标，用户不知道它在跑、也不知道要授权。
+        if !DockClickWatcher.isTrusted {
+            SettingsWindowController.shared.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                DockClickWatcher.requestTrust()
+            }
+        }
 
         // 静默检查更新：启动 6 秒后查一次，24 小时内只查一次；不弹窗、不打扰。
         // 发现新版且开启了自动更新（默认开启）→ 后台直接下载、校验、替换、重启，
         // 不需要用户先手动退出旧版，也不需要拖 DMG 覆盖。
-        if !isDryRun {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-                UpdateChecker.shared.checkIfNeeded { didCheck in
-                    guard didCheck, SettingsStore.autoUpdate, UpdateChecker.shared.hasUpdate else { return }
-                    self?.startSilentAutoUpdate()
-                }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            UpdateChecker.shared.checkIfNeeded { didCheck in
+                guard didCheck, SettingsStore.autoUpdate, UpdateChecker.shared.hasUpdate else { return }
+                self?.startSilentAutoUpdate()
             }
         }
     }
@@ -150,19 +148,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// NewWin 常驻后台、没有 Dock 图标：再次双击「应用程序」或启动台里的 NewWin = 打开设置
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        handleIconClick(source: "reopen")
+        SettingsWindowController.shared.show()
         return false
-    }
-
-    /// Dock 图标右键菜单：只放「设置…」。
-    /// 系统会自动在下面补上「选项 / 显示所有窗口 / 隐藏 / 退出」，不要再自己加退出，否则重复。
-    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
-        let menu = NSMenu()
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: "")
-        settingsItem.target = self
-        menu.addItem(settingsItem)
-        return menu
     }
 
     @objc private func menuBarIconSettingChanged() {
@@ -180,14 +169,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 常驻菜单栏图标：点开即可看到「设置…」「退出 NewWin」。
-    /// （菜单栏图标没有系统自带的退出项，所以这里保留自己的「退出 NewWin」；用户可在设置里关掉它。）
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             let image = NSImage(systemSymbolName: "macwindow.badge.plus", accessibilityDescription: "NewWin")
             image?.isTemplate = true
             button.image = image
-            button.toolTip = "NewWin：点一下再开一个访达窗口"
+            button.toolTip = "NewWin：点访达 Dock 图标时，访达在最前就多开一个访达窗口"
         }
         let menu = NSMenu()
         let settingsItem = NSMenuItem(title: "设置…", action: #selector(openSettings), keyEquivalent: ",")
@@ -250,30 +238,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindowController.shared.show()
     }
 
-    // MARK: - 核心逻辑
+    // MARK: - 访达 Dock 图标监听
 
-    private func handleIconClick(source: String) {
-        let finderWasFrontmost = (lastExternalBundleID == finderBundleID)
-        log("图标被点击 [\(source)]：上次前台 = \(lastExternalBundleID ?? "nil")，访达在前台 = \(finderWasFrontmost)")
-        let folderNote: String
-        if let saved = SettingsStore.savedFolderPath {
-            folderNote = SettingsStore.isValidDirectory(saved) ? "（自定义）" : "（自定义路径已失效，回退到用户主目录）"
-        } else {
-            folderNote = "（默认：用户主目录）"
+    /// 启动全局点击监听，并每秒检查一次辅助功能授权状态（授权/收回后自动启停）
+    private func startDockWatcher() {
+        let watcher = DockClickWatcher { [weak self] in
+            self?.finderDockIconClicked()
         }
-        log("目标文件夹 = \(SettingsStore.currentFolderURL.path)\(folderNote)")
+        dockWatcher = watcher
+        lastTrustedState = DockClickWatcher.isTrusted
+        let started = watcher.startIfNeeded()
+        log("访达 Dock 图标监听：\(started ? "已启动" : "未启动（辅助功能未授权）")")
 
-        if finderWasFrontmost {
-            // 需求 2（核心）：访达已经在屏幕最前 → 直接新建窗口
-            log("→ 新建访达窗口")
-            if !isDryRun && !createNewFinderWindow() {
-                fallbackNewWindow()
-            }
+        let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+            self?.pollAccessibilityPermission()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        permissionTimer = timer
+    }
+
+    private func pollAccessibilityPermission() {
+        let trusted = DockClickWatcher.isTrusted
+        guard trusted != lastTrustedState else { return }
+        lastTrustedState = trusted
+        if trusted {
+            _ = dockWatcher?.startIfNeeded()
+            log("辅助功能已授权 → 访达 Dock 图标监听：\(dockWatcher?.isMonitoring == true ? "已启动" : "启动失败")")
         } else {
-            // 需求 1：激活已打开的访达窗口；没有窗口则新建
-            log("→ 激活访达；若无窗口则新建")
-            if !isDryRun && !activateFinderOrCreateWindow() {
-                fallbackActivateOrNew()
+            dockWatcher?.stop()
+            log("辅助功能授权被收回 → 访达 Dock 图标监听已停止")
+        }
+        NotificationCenter.default.post(name: .newWinPermissionChanged, object: nil)
+    }
+
+    /// Dock 上的访达图标被点击：
+    /// - 点击时访达不在前台 → 系统默认反应就是「唤起访达窗口；没有窗口则新建」，正好符合预期，不插手；
+    /// - 点击时访达已在前台 → 系统可能什么都不做或只把窗口提到前面，由 NewWin 补一个新访达窗口。
+    ///   若系统自己已经新开了一个（例如原本一个窗口都没有），就不重复创建。
+    private func finderDockIconClicked() {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        log("访达 Dock 图标被点击：点击时前台 = \(front ?? "nil")")
+        guard front == finderBundleID else {
+            log("访达不在前台 → 交给系统默认处理")
+            return
+        }
+
+        let before = finderOnScreenWindowCount()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            guard let self else { return }
+            let after = self.finderOnScreenWindowCount()
+            if after > before {
+                self.log("系统已新开访达窗口（窗口数 \(before) → \(after)），不重复创建")
+                return
+            }
+            self.log("访达在前台且系统未新开窗口（窗口数 \(before)）→ NewWin 新建访达窗口")
+            if !self.createNewFinderWindow() {
+                self.fallbackNewWindow()
             }
         }
     }
@@ -313,20 +333,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         """)
     }
 
-    /// 有窗口就激活；一个窗口都没有就新建
-    private func activateFinderOrCreateWindow() -> Bool {
-        let path = targetFolderPathScript
-        log("无窗口时新建的文件夹 = \(SettingsStore.currentFolderURL.path)")
-        return runAppleScript("""
-        tell application "Finder"
-            activate
-            if (count of Finder windows) is 0 then
-                make new Finder window to (POSIX file "\(path)" as alias)
-            end if
-        end tell
-        """)
-    }
-
     // MARK: - 兜底（用户拒绝自动化权限时，不依赖 Apple Events）
 
     private func fallbackNewWindow() {
@@ -334,33 +340,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.open(SettingsStore.currentFolderURL)
     }
 
-    private func fallbackActivateOrNew() {
-        if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: finderBundleID).first {
-            finder.activate(options: [.activateAllWindows])
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self else { return }
-            if !self.hasOnScreenFinderWindow() {
-                self.fallbackNewWindow()
-            }
-        }
-    }
+    // MARK: - 窗口计数
 
-    private func hasOnScreenFinderWindow() -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return true // 拿不到窗口列表时倾向于不再重复开窗
+    /// 屏幕上可见的访达窗口（普通层级、尺寸正常）数量。
+    /// 注意：CGWindowListCopyWindowInfo 的 kCGWindowOwnerName 会被系统本地化（中文系统是「访达」而不是「Finder」），
+    /// 不能用名字判断，必须用访达进程的 PID。
+    private func finderOnScreenWindowCount() -> Int {
+        guard let finderPID = NSRunningApplication.runningApplications(withBundleIdentifier: finderBundleID).first?.processIdentifier else {
+            return 0
         }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return 0
+        }
+        var count = 0
         for info in list {
-            guard let owner = info[kCGWindowOwnerName as String] as? String, owner == "Finder" else { continue }
+            guard let pid = info[kCGWindowOwnerPID as String] as? Int32, pid == finderPID else { continue }
             let layer = info[kCGWindowLayer as String] as? Int ?? 0
             guard layer == 0 else { continue }
             if let b = info[kCGWindowBounds as String] as? [String: CGFloat] {
                 let w = b["Width"] ?? 0
                 let h = b["Height"] ?? 0
-                if w > 120 && h > 80 { return true }
+                if w > 120 && h > 80 { count += 1 }
             }
         }
-        return false
+        return count
     }
 
     // MARK: - 日志
@@ -378,5 +381,5 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular) // 需要常驻 Dock 图标
+app.setActivationPolicy(.accessory) // 常驻后台：Dock 只保留访达图标，NewWin 只在菜单栏留小图标
 app.run()

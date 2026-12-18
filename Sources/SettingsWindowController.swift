@@ -17,12 +17,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var menuBarCheckbox: NSButton?
     private var autoUpdateCheckbox: NSButton?
 
+    private var permStatusLabel: NSTextField?
+    private var permButton: NSButton?
+    private var permHintLabel: NSTextField?
+
     private override init() {
         super.init()
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(updateStateChanged),
             name: .newWinUpdateStateChanged,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(permissionStateChanged),
+            name: .newWinPermissionChanged,
             object: nil
         )
     }
@@ -32,6 +42,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         refreshUpdateUI()
     }
 
+    @objc private func permissionStateChanged() {
+        refreshPermissionUI()
+    }
+
     // MARK: - 显示
 
     func show() {
@@ -39,6 +53,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window = win
         refresh()
         refreshUpdateUI()
+        refreshPermissionUI()
         if #available(macOS 14.0, *) {
             NSApp.activate()
         } else {
@@ -63,8 +78,37 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         guard let content = w.contentView else { return w }
 
+        // ── 权限区：辅助功能（监听对访达 Dock 图标的点击）──
+        let permLabel = NSTextField(labelWithString: "")
+        permLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        permLabel.lineBreakMode = .byTruncatingTail
+        permLabel.translatesAutoresizingMaskIntoConstraints = false
+        permStatusLabel = permLabel
+
+        let permBtn = NSButton(title: "去授权…", target: self, action: #selector(requestAccessibility))
+        permBtn.bezelStyle = .rounded
+        permBtn.controlSize = .small
+        permBtn.font = NSFont.systemFont(ofSize: 11.5)
+        permButton = permBtn
+
+        let permSpacer = NSView()
+        permSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        permSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let permRow = NSStackView(views: [permLabel, permSpacer, permBtn])
+        permRow.orientation = .horizontal
+        permRow.spacing = 8
+        permRow.alignment = .centerY
+        permRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let permHint = NSTextField(wrappingLabelWithString: "点「去授权…」后在 系统设置 → 隐私与安全性 → 辅助功能 里勾选 NewWin；首次新建访达窗口时系统还会问是否允许 NewWin 控制访达，点「允许」。NewWin 只调用访达开窗，不读取也不上传任何文件。")
+        permHint.font = NSFont.systemFont(ofSize: 11)
+        permHint.textColor = NSColor.secondaryLabelColor
+        permHint.maximumNumberOfLines = 3
+        permHint.translatesAutoresizingMaskIntoConstraints = false
+        permHintLabel = permHint
+
         // ── 设置区：新建窗口打开的文件夹 ──
-        let titleLabel = NSTextField(labelWithString: "点击图标新建访达窗口时，打开这个文件夹：")
+        let titleLabel = NSTextField(labelWithString: "点击 Dock 上的访达图标新建窗口时，打开这个文件夹：")
         titleLabel.font = NSFont.systemFont(ofSize: 13)
 
         let box = NSBox()
@@ -131,7 +175,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         let item1 = featureItem(
             title: "自动判断：",
-            body: "访达窗口在屏幕最前时，点图标直接新开一个访达窗口；访达不在前台时，把已有窗口调到最前，一个窗口都没有才新建。"
+            body: "访达窗口在屏幕最前时，点 Dock 上的访达图标直接新开一个访达窗口；访达不在前台时，交给系统唤起已有窗口，一个窗口都没有才新建。"
         )
         let item2 = featureItem(
             title: "打开哪个文件夹由你决定：",
@@ -140,6 +184,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let item3 = featureItem(
             title: "真正的访达窗口：",
             body: "只负责窗口调度，不模拟访达；标签页、侧边栏、拖拽、快捷键与访达完全一致。"
+        )
+        let item4 = featureItem(
+            title: "Dock 只留访达：",
+            body: "NewWin 不占 Dock 图标，只在菜单栏留一个小图标（可隐藏）；它在后台监听你对访达图标的点击，系统自己的反应照旧发生。"
         )
 
         // ── 分隔线 2 ──
@@ -221,7 +269,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         autoUpdateCheckbox = autoCheck
 
         let menuCheck = NSButton(
-            checkboxWithTitle: "在菜单栏显示 NewWin 图标（隐藏后右键 Dock 图标仍可打开设置）",
+            checkboxWithTitle: "在菜单栏显示 NewWin 图标（隐藏后双击「应用程序」里的 NewWin 仍可打开设置）",
             target: self,
             action: #selector(menuBarToggled(_:))
         )
@@ -230,16 +278,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         menuBarCheckbox = menuCheck
 
         // ── 底部灰色提示：首次授权与入口 ──
-        let hintLabel = NSTextField(wrappingLabelWithString: "首次点击图标时，系统会询问是否允许 NewWin 控制访达，请点「允许」；NewWin 只调用访达打开窗口，不读取也不上传任何文件。要修改设置或退出 NewWin，点屏幕右上角菜单栏的 NewWin 图标，或右键 Dock 图标。")
+        let hintLabel = NSTextField(wrappingLabelWithString: "要修改设置或退出 NewWin，点屏幕右上角菜单栏的 NewWin 图标；隐藏了菜单栏图标时，双击「应用程序」或启动台里的 NewWin 也能打开本窗口。")
         hintLabel.font = NSFont.systemFont(ofSize: 11)
         hintLabel.textColor = NSColor.secondaryLabelColor
         hintLabel.maximumNumberOfLines = 3
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let stack = NSStackView(views: [
+            permRow, permHint,
             titleLabel, box, statusLabel, buttonRow,
             separator,
-            sectionTitle, taglineLabel, item1, item2, item3,
+            sectionTitle, taglineLabel, item1, item2, item3, item4,
             separator2,
             aboutTitle, versionRow, stateLabel, devLabel, linksRow, updateLinkBtn, autoCheck, menuCheck,
             hintLabel,
@@ -247,10 +296,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
+        stack.setCustomSpacing(6, after: permRow)
+        stack.setCustomSpacing(14, after: permHint)
         stack.setCustomSpacing(14, after: statusLabel)
         stack.setCustomSpacing(18, after: buttonRow)
         stack.setCustomSpacing(16, after: separator)
-        stack.setCustomSpacing(16, after: item3)
+        stack.setCustomSpacing(14, after: item3)
+        stack.setCustomSpacing(16, after: item4)
         stack.setCustomSpacing(16, after: separator2)
         stack.setCustomSpacing(10, after: aboutTitle)
         stack.setCustomSpacing(8, after: versionRow)
@@ -267,6 +319,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            permRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            permHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
             box.widthAnchor.constraint(equalTo: stack.widthAnchor),
             statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             buttonRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -274,6 +328,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             item1.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item2.widthAnchor.constraint(equalTo: stack.widthAnchor),
             item3.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            item4.widthAnchor.constraint(equalTo: stack.widthAnchor),
             separator2.widthAnchor.constraint(equalTo: stack.widthAnchor),
             stateLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linksRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -352,6 +407,29 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         menuBarCheckbox?.state = SettingsStore.showMenuBarIcon ? .on : .off
         autoUpdateCheckbox?.state = SettingsStore.autoUpdate ? .on : .off
+        refreshPermissionUI()
+    }
+
+    /// 辅助功能权限状态（监听对访达 Dock 图标点击所需）
+    private func refreshPermissionUI() {
+        let trusted = DockClickWatcher.isTrusted
+        if trusted {
+            permStatusLabel?.stringValue = "辅助功能权限：已授权，正在监听访达图标点击"
+            permStatusLabel?.textColor = NSColor.secondaryLabelColor
+            permButton?.title = "已授权"
+            permButton?.isEnabled = false
+            permHintLabel?.isHidden = true
+        } else {
+            permStatusLabel?.stringValue = "辅助功能权限：未授权 —— 点访达图标暂时不会多开窗口"
+            permStatusLabel?.textColor = NSColor.systemOrange
+            permButton?.title = "去授权…"
+            permButton?.isEnabled = true
+            permHintLabel?.isHidden = false
+        }
+    }
+
+    @objc private func requestAccessibility() {
+        DockClickWatcher.requestTrust()
     }
 
     /// 检查更新按钮与小红点的状态

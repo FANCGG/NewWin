@@ -5,6 +5,8 @@ extension Notification.Name {
     static let newWinMenuBarIconChanged = Notification.Name("NewWinMenuBarIconChanged")
     /// 检查更新状态变化（UpdateChecker → 设置窗口刷新按钮/红点）
     static let newWinUpdateStateChanged = Notification.Name("NewWinUpdateStateChanged")
+    /// 辅助功能授权状态变化（AppDelegate → 设置窗口刷新权限区）
+    static let newWinPermissionChanged = Notification.Name("NewWinPermissionChanged")
 }
 
 /// 软件配置读写，统一存在 UserDefaults（domain: com.fancg.newwin）。
@@ -51,7 +53,7 @@ enum SettingsStore {
 
     // MARK: - 菜单栏图标
 
-    /// 是否显示菜单栏常驻图标，默认显示；隐藏后不影响使用（右键 Dock 图标仍可打开设置）
+    /// 是否显示菜单栏常驻图标，默认显示；隐藏后不影响使用（双击「应用程序」里的 NewWin 仍可打开设置）
     static var showMenuBarIcon: Bool {
         if UserDefaults.standard.object(forKey: menuBarIconKey) == nil { return true }
         return UserDefaults.standard.bool(forKey: menuBarIconKey)

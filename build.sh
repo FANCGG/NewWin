@@ -23,6 +23,7 @@ SOURCES=(
   "$ROOT/Sources/main.swift"
   "$ROOT/Sources/SettingsStore.swift"
   "$ROOT/Sources/SettingsWindowController.swift"
+  "$ROOT/Sources/DockClickWatcher.swift"
   "$ROOT/Sources/UpdateChecker.swift"
   "$ROOT/Sources/UpdateInstaller.swift"
 )
