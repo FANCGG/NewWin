@@ -248,11 +248,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         doneButton.bezelStyle = .rounded
         doneButton.keyEquivalent = "\r"
 
+        // 退出软件：菜单栏图标被隐藏时也能从这里彻底退出 NewWin 后台进程
+        let quitButton = NSButton(title: "退出 NewWin", target: self, action: #selector(quitApp))
+        quitButton.bezelStyle = .rounded
+        quitButton.toolTip = "彻底退出 NewWin（后台监听同时停止；点「应用程序」里的 NewWin 可重新启动）"
+
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
         spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
-        let buttonRow = NSStackView(views: [chooseButton, reset, spacer, doneButton])
+        let buttonRow = NSStackView(views: [chooseButton, reset, spacer, quitButton, doneButton])
         buttonRow.orientation = .horizontal
         buttonRow.spacing = 8
         buttonRow.translatesAutoresizingMaskIntoConstraints = false
@@ -572,6 +577,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         return (try? png.write(to: URL(fileURLWithPath: path))) != nil
     }
 
+    /// 自检用：确认某个标题的按钮存在于设置窗口内（如「退出 NewWin」）
+    func hasButton(titled title: String) -> Bool {
+        guard let content = window?.contentView else { return false }
+        func visit(_ v: NSView) -> Bool {
+            if let btn = v as? NSButton, btn.title == title || btn.attributedTitle.string == title { return true }
+            return v.subviews.contains { visit($0) }
+        }
+        return visit(content)
+    }
+
     // MARK: - 刷新显示
 
     private func refresh() {
@@ -840,5 +855,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     @objc private func closeSettings() {
         window?.performClose(nil)
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
     }
 }
