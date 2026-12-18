@@ -1,5 +1,74 @@
 import AppKit
 
+/// 可点击的文字链接：平时是灰色带细下划线，鼠标移上去变手型、文字加深并加粗下划线。
+/// 目的：既不像蓝色链接那样抢眼，又能让人一眼看出「这里可以点」。
+private final class LinkButton: NSButton {
+    private let plainTitle: String
+    private var hovering = false
+    private var hoverTrackingArea: NSTrackingArea?
+
+    init(title: String, target: AnyObject?, action: Selector?) {
+        self.plainTitle = title
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        isBordered = false
+        setButtonType(.momentaryChange)
+        focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        applyTitle()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let old = hoverTrackingArea { removeTrackingArea(old) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        applyTitle()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        applyTitle()
+        window?.invalidateCursorRects(for: self)
+    }
+
+    private func applyTitle() {
+        let color: NSColor = hovering ? .labelColor : .secondaryLabelColor
+        let underlineColor: NSColor = hovering ? .labelColor : .secondaryLabelColor.withAlphaComponent(0.55)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12),
+            .foregroundColor: color,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: underlineColor,
+        ]
+        attributedTitle = NSAttributedString(string: plainTitle, attributes: attrs)
+        invalidateIntrinsicContentSize()
+    }
+}
+
+/// 让滚动视图内容从顶部开始排（AppKit 默认原点在左下角）
+private final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 /// NewWin 的设置窗口：文件夹设置、功能特点说明、关于（版本/开发者/反馈/更新）。
 /// 入口：菜单栏 NewWin 图标 →「设置…」，或右键 Dock 图标 →「设置…」，或应用菜单 ⌘,。
 final class SettingsWindowController: NSObject, NSWindowDelegate {
@@ -15,7 +84,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var updateDot: NSView?
     private var updateStateLabel: NSTextField?
     private var progressBar: NSProgressIndicator?
-    private var stackView: NSStackView?
     private var menuBarCheckbox: NSButton?
     private var autoUpdateCheckbox: NSButton?
     private var loginCheckbox: NSButton?
@@ -80,8 +148,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     // MARK: - 构建界面
 
     private func makeWindow() -> NSWindow {
+        // 窗口大小与 Nod 的设置窗口一致（480×620），内容放进滚动视图，不把窗口撑大
         let w = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 208),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 620),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -310,7 +379,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         loginCheckbox = loginCheck
 
         let menuCheck = NSButton(
-            checkboxWithTitle: "在菜单栏显示 NewWin 图标（隐藏后双击「应用程序」里的 NewWin 仍可打开设置）",
+            checkboxWithTitle: "在菜单栏显示 NewWin 图标（隐藏后双击应用仍可打开设置）",
             target: self,
             action: #selector(menuBarToggled(_:))
         )
@@ -359,13 +428,38 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.setCustomSpacing(8, after: devLabel)
         stack.setCustomSpacing(4, after: linksRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stackView = stack
 
-        content.addSubview(stack)
+        // 内容装进滚动视图：固定窗口高度，内容长了可以滚动（与 Nod 设置窗口一致）
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.scrollerStyle = .overlay
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(scroll)
         NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            scroll.topAnchor.constraint(equalTo: content.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+
+        let doc = FlippedView()
+        doc.translatesAutoresizingMaskIntoConstraints = false
+        scroll.documentView = doc
+        doc.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: doc.topAnchor, constant: 18),
+            stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor, constant: -22),
+            stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor, constant: -14),
+            doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
+            doc.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
+            doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+        ])
+        NSLayoutConstraint.activate([
             permRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             permHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
             box.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -385,13 +479,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             linksRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             updateLinkBtn.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
         ])
-
-        // 根据内容自适应窗口高度（上下各留 22pt）
-        content.layoutSubtreeIfNeeded()
-        let stackHeight = stack.fittingSize.height
-        if stackHeight > 0 {
-            w.setContentSize(NSSize(width: 540, height: stackHeight + 44))
-        }
 
         return w
     }
@@ -423,17 +510,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         return label
     }
 
-    /// 无边框链接样式按钮
+    /// 灰色带下划线的可点击文字链接（悬停变手型并加深）
     private func linkButton(title: String, action: Selector) -> NSButton {
-        let button = NSButton(title: "", target: self, action: action)
-        button.isBordered = false
-        button.setButtonType(.momentaryChange)
-        button.attributedTitle = NSAttributedString(string: title, attributes: [
-            .font: NSFont.systemFont(ofSize: 12),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ])
-        button.translatesAutoresizingMaskIntoConstraints = false
-        return button
+        LinkButton(title: title, target: self, action: action)
     }
 
     // MARK: - 刷新显示
@@ -582,32 +661,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         updateStateLabel?.stringValue = text
 
-        if wasHidden {
-            resizeWindowForContent()
-        }
     }
 
     private func hideProgressBarIfNeeded() {
         guard let bar = progressBar, !bar.isHidden else { return }
         bar.stopAnimation(nil)
         bar.isHidden = true
-        resizeWindowForContent()
-    }
-
-    /// 进度条出现/消失后，按内容自适应窗口高度（保持窗口顶部不动）
-    private func resizeWindowForContent() {
-        guard let win = window, let stack = stackView else { return }
-        win.contentView?.layoutSubtreeIfNeeded()
-        let stackHeight = stack.fittingSize.height
-        guard stackHeight > 0 else { return }
-        let targetContentH = stackHeight + 44
-        let oldContent = win.contentRect(forFrameRect: win.frame)
-        let delta = targetContentH - oldContent.height
-        guard abs(delta) > 0.5 else { return }
-        var frame = win.frame
-        frame.origin.y -= delta
-        frame.size.height += delta
-        win.setFrame(frame, display: true, animate: win.isVisible)
     }
 
     // MARK: - 动作
