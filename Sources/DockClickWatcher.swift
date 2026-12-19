@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 /// 监听对 Dock 上「访达」图标的点击。
 ///
@@ -34,6 +35,63 @@ final class DockClickWatcher {
     static func requestTrust() {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
+
+    // MARK: - 自动化权限（控制访达，新建窗口必需）
+
+    /// 「允许 NewWin 控制访达」的授权状态。对应 系统设置 → 隐私与安全性 → 自动化。
+    enum AutomationPermission: Equatable {
+        case authorized        // 已授权：可以用 AppleScript 让访达新建窗口
+        case notDetermined     // 还没问过：可触发系统弹窗询问
+        case denied            // 曾被拒绝：不会再弹窗，只能去系统设置里手动勾选
+        case unavailable       // 访达未运行或系统返回其它错误
+    }
+
+    private static let aeNotPermitted: OSStatus = -1743       // errAEEventNotPermitted
+    private static let aeWouldRequireConsent: OSStatus = -1744 // errAEEventWouldRequireUserConsent
+
+    private static func automationTarget() -> NSAppleEventDescriptor {
+        NSAppleEventDescriptor(bundleIdentifier: "com.apple.finder")
+    }
+
+    /// 查询「控制访达」是否已授权（不会弹任何窗口）
+    static func automationStatus() -> AutomationPermission {
+        let raw = automationTarget().aeDesc
+        let st = AEDeterminePermissionToAutomateTarget(
+            raw, AEEventClass(typeWildCard), AEEventID(typeWildCard), false
+        )
+        switch st {
+        case noErr: return .authorized
+        case aeWouldRequireConsent: return .notDetermined
+        case aeNotPermitted: return .denied
+        default: return .unavailable
+        }
+    }
+
+    /// 触发系统的「允许 NewWin 控制访达」弹窗（仅在还没问过时有效），返回最新状态
+    @discardableResult
+    static func requestAutomation() -> AutomationPermission {
+        let raw = automationTarget().aeDesc
+        _ = AEDeterminePermissionToAutomateTarget(
+            raw, AEEventClass(typeWildCard), AEEventID(typeWildCard), true
+        )
+        return automationStatus()
+    }
+
+    /// 打开 系统设置 → 隐私与安全性 → 自动化（用户拒绝过弹窗后只能在这里手动打开）
+    static func openAutomationSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func automationDescription(_ s: AutomationPermission) -> String {
+        switch s {
+        case .authorized: return "authorized（已允许控制访达）"
+        case .notDetermined: return "notDetermined（首次点击时需在系统弹窗点「允许」）"
+        case .denied: return "denied（曾被拒绝，需去 系统设置 → 隐私与安全性 → 自动化 勾选 NewWin 的访达）"
+        case .unavailable: return "unavailable"
+        }
     }
 
     // MARK: - 监听
@@ -103,6 +161,7 @@ final class DockClickWatcher {
             return (false, "AX_TRUSTED=false：未授予「辅助功能」权限，无法监听点击或读取 Dock。\n请在 系统设置 → 隐私与安全性 → 辅助功能 中打开 NewWin。")
         }
         lines.append("AX_TRUSTED=true")
+        lines.append("AUTOMATION=\(automationDescription(automationStatus()))")
         guard let dock = dockApplication() else {
             return (false, lines.joined(separator: "\n") + "\n找不到 Dock 进程（com.apple.dock）")
         }

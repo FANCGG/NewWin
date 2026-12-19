@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dockWatcher: DockClickWatcher?
     private var permissionTimer: Timer?
     private var lastTrustedState: Bool?
+    private var lastAutomationState: DockClickWatcher.AutomationPermission?
+    /// 自动化权限未授权导致新建失败的提示框每次运行只弹一次，避免反复打扰
+    private var warnedAutomation = false
+    private let logQueue = DispatchQueue(label: "com.fancg.newwin.filelog")
 
     // MARK: - 生命周期
 
@@ -312,8 +316,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         dockWatcher = watcher
         lastTrustedState = DockClickWatcher.isTrusted
+        lastAutomationState = DockClickWatcher.automationStatus()
         let started = watcher.startIfNeeded()
         log("访达 Dock 图标监听：\(started ? "已启动" : "未启动（辅助功能未授权）")")
+        log("自动化权限（控制访达）：\(DockClickWatcher.automationDescription(lastAutomationState!))")
 
         let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.pollAccessibilityPermission()
@@ -322,18 +328,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         permissionTimer = timer
     }
 
+    /// 每秒检查「辅助功能」和「自动化（控制访达）」两项权限：变化时启停监听并刷新设置窗口
     private func pollAccessibilityPermission() {
+        var changed = false
+
         let trusted = DockClickWatcher.isTrusted
-        guard trusted != lastTrustedState else { return }
-        lastTrustedState = trusted
-        if trusted {
-            _ = dockWatcher?.startIfNeeded()
-            log("辅助功能已授权 → 访达 Dock 图标监听：\(dockWatcher?.isMonitoring == true ? "已启动" : "启动失败")")
-        } else {
-            dockWatcher?.stop()
-            log("辅助功能授权被收回 → 访达 Dock 图标监听已停止")
+        if trusted != lastTrustedState {
+            lastTrustedState = trusted
+            if trusted {
+                _ = dockWatcher?.startIfNeeded()
+                log("辅助功能已授权 → 访达 Dock 图标监听：\(dockWatcher?.isMonitoring == true ? "已启动" : "启动失败")")
+            } else {
+                dockWatcher?.stop()
+                log("辅助功能授权被收回 → 访达 Dock 图标监听已停止")
+            }
+            changed = true
         }
-        NotificationCenter.default.post(name: .newWinPermissionChanged, object: nil)
+
+        let automation = DockClickWatcher.automationStatus()
+        if automation != lastAutomationState {
+            lastAutomationState = automation
+            log("自动化权限（控制访达）状态变化：\(DockClickWatcher.automationDescription(automation))")
+            changed = true
+        }
+
+        if changed {
+            NotificationCenter.default.post(name: .newWinPermissionChanged, object: nil)
+        }
     }
 
     /// Dock 上的访达图标被点击：
@@ -359,7 +380,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.log("访达在前台且系统未新开窗口（窗口数 \(before)）→ NewWin 新建访达窗口")
             if !self.createNewFinderWindow() {
                 self.fallbackNewWindow()
+                if DockClickWatcher.automationStatus() != .authorized {
+                    self.presentAutomationAlertIfNeeded()
+                }
             }
+        }
+    }
+
+    /// 新建窗口失败（通常是「允许控制访达」被拒绝或没点到「允许」）时，明确告诉用户去哪里开权限。
+    private func presentAutomationAlertIfNeeded() {
+        guard !warnedAutomation else { return }
+        warnedAutomation = true
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "NewWin 需要「控制访达」的权限才能多开窗口"
+        alert.informativeText = "在 系统设置 → 隐私与安全性 → 自动化 里勾选 NewWin 下的「访达」。也可以打开 NewWin 设置窗口，在「自动化权限」那一行点「去授权…」或「打开设置…」。授权后再回到访达点一下 Dock 图标。"
+        alert.addButton(withTitle: "去授权…")
+        alert.addButton(withTitle: "稍后")
+        if alert.runModal() == .alertFirstButtonReturn {
+            if DockClickWatcher.automationStatus() == .denied {
+                DockClickWatcher.openAutomationSettings()
+            } else {
+                DockClickWatcher.requestAutomation()
+            }
+            NotificationCenter.default.post(name: .newWinPermissionChanged, object: nil)
         }
     }
 
@@ -433,10 +477,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - 日志
 
+    /// 日志同时写 stderr（终端启动时可见）和 ~/Library/Logs/NewWin.log（从访达启动时用于远程排障）
     private func log(_ msg: String) {
-        let line = "[NewWin] \(msg)\n"
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm:ss"
+        let line = "[\(fmt.string(from: Date()))] [NewWin] \(msg)\n"
         if let data = line.data(using: .utf8) {
             FileHandle.standardError.write(data)
+        }
+        logQueue.async {
+            let fm = FileManager.default
+            let dir = NSHomeDirectory() + "/Library/Logs"
+            let path = dir + "/NewWin.log"
+            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            if let attrs = try? fm.attributesOfItem(atPath: path),
+               let size = attrs[.size] as? NSNumber, size.intValue > 2_000_000 {
+                try? fm.removeItem(atPath: path)
+            }
+            if !fm.fileExists(atPath: path) {
+                fm.createFile(atPath: path, contents: nil)
+            }
+            if let handle = FileHandle(forWritingAtPath: path) {
+                handle.seekToEndOfFile()
+                handle.write(Data(line.utf8))
+                try? handle.close()
+            }
         }
     }
 }

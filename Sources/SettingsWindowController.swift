@@ -107,6 +107,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var permStatusLabel: NSTextField?
     private var permButton: NSButton?
     private var permHintLabel: NSTextField?
+    private var automationStatusLabel: NSTextField?
+    private var automationButton: NSButton?
     private var headerIconView: NSImageView?
 
     private override init() {
@@ -200,10 +202,35 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         permRow.alignment = .centerY
         permRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let permHint = NSTextField(wrappingLabelWithString: "点「去授权…」后在 系统设置 → 隐私与安全性 → 辅助功能 里勾选 NewWin；首次新建访达窗口时系统还会问是否允许 NewWin 控制访达，点「允许」。NewWin 只调用访达开窗，不读取也不上传任何文件。")
+        // 自动化权限（允许 NewWin 控制访达，新建窗口必需；首次点击时系统会弹窗询问）
+        let autoLabel = NSTextField(labelWithString: "")
+        autoLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
+        autoLabel.lineBreakMode = .byTruncatingTail
+        autoLabel.toolTip = "在 系统设置 → 隐私与安全性 → 自动化 里勾选 NewWin 下的「访达」"
+        autoLabel.translatesAutoresizingMaskIntoConstraints = false
+        automationStatusLabel = autoLabel
+
+        let autoBtn = NSButton(title: "去授权…", target: self, action: #selector(requestAutomationPermission))
+        autoBtn.bezelStyle = .rounded
+        autoBtn.controlSize = .small
+        autoBtn.font = NSFont.systemFont(ofSize: 11.5)
+        autoBtn.toolTip = "在 系统设置 → 隐私与安全性 → 自动化 里勾选 NewWin 下的「访达」"
+        autoBtn.translatesAutoresizingMaskIntoConstraints = false
+        automationButton = autoBtn
+
+        let autoSpacer = NSView()
+        autoSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        autoSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        let autoRow = NSStackView(views: [autoLabel, autoSpacer, autoBtn])
+        autoRow.orientation = .horizontal
+        autoRow.spacing = 8
+        autoRow.alignment = .centerY
+        autoRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let permHint = NSTextField(wrappingLabelWithString: "辅助功能：到 系统设置 → 隐私与安全性 → 辅助功能 勾选 NewWin，用于监听点按。自动化：允许 NewWin 控制访达，用于新建窗口；第一次点 Dock 图标时系统会问，点「允许」即可；若误点了「不允许」，在上方「自动化权限」点「打开设置…」勾选 NewWin 的「访达」。NewWin 只调用访达开窗，不读取也不上传任何文件。")
         permHint.font = NSFont.systemFont(ofSize: 11)
         permHint.textColor = NSColor.secondaryLabelColor
-        permHint.maximumNumberOfLines = 3
+        permHint.maximumNumberOfLines = 4
         permHint.translatesAutoresizingMaskIntoConstraints = false
         permHintLabel = permHint
 
@@ -459,7 +486,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             headerView,
             sectionTitle, item1, item2, item3, item4,
             separator,
-            settingsTitle, permRow, permHint,
+            settingsTitle, permRow, autoRow, permHint,
             titleLabel, box, statusLabel, buttonRow,
             autoCheck, loginCheck, menuCheck,
             hintLabel,
@@ -476,6 +503,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.setCustomSpacing(16, after: separator)
         stack.setCustomSpacing(10, after: settingsTitle)
         stack.setCustomSpacing(6, after: permRow)
+        stack.setCustomSpacing(6, after: autoRow)
         stack.setCustomSpacing(14, after: permHint)
         stack.setCustomSpacing(14, after: statusLabel)
         stack.setCustomSpacing(18, after: buttonRow)
@@ -525,6 +553,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         NSLayoutConstraint.activate([
             headerView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             permRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            autoRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             permHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
             box.widthAnchor.constraint(equalTo: stack.widthAnchor),
             statusLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -700,10 +729,42 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             permButton?.isEnabled = true
             permHintLabel?.isHidden = false
         }
+        refreshAutomationUI()
+    }
+
+    /// 自动化权限（允许 NewWin 控制访达）的状态显示：
+    /// 只给「辅助功能」不工作，因为新建窗口走的是 AppleScript 控制访达，需要「自动化」里的「访达」开关。
+    private func refreshAutomationUI() {
+        switch DockClickWatcher.automationStatus() {
+        case .authorized:
+            automationStatusLabel?.stringValue = "自动化权限：已授权（新建窗口由访达执行）"
+            automationStatusLabel?.textColor = NSColor.secondaryLabelColor
+            automationButton?.title = "已授权"
+            automationButton?.isEnabled = false
+        case .denied:
+            automationStatusLabel?.stringValue = "自动化权限：被拒绝 —— 请到 系统设置 → 自动化 勾选"
+            automationStatusLabel?.textColor = NSColor.systemOrange
+            automationButton?.title = "打开设置…"
+            automationButton?.isEnabled = true
+        case .notDetermined, .unavailable:
+            automationStatusLabel?.stringValue = "自动化权限：未授权 —— 点右侧按钮允许控制访达"
+            automationStatusLabel?.textColor = NSColor.systemOrange
+            automationButton?.title = "去授权…"
+            automationButton?.isEnabled = true
+        }
     }
 
     @objc private func requestAccessibility() {
         DockClickWatcher.requestTrust()
+    }
+
+    @objc private func requestAutomationPermission() {
+        if DockClickWatcher.automationStatus() == .denied {
+            DockClickWatcher.openAutomationSettings()
+        } else {
+            DockClickWatcher.requestAutomation()
+        }
+        refreshAutomationUI()
     }
 
     /// 检查更新按钮与小红点的状态
