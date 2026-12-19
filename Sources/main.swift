@@ -18,6 +18,47 @@ import CoreGraphics
     func selectAll(_ sender: Any?)
 }
 
+/// 安装位置检查：NewWin 必须放进「应用程序」文件夹里运行，授权 / 开机自启 / 自动更新才可靠。
+/// 直接在安装包（DMG）或「下载」文件夹里双击运行时，macOS 会把它放到临时只读路径（App Translocation），
+/// 授权会绑在临时路径上，自动更新和登录项也会失效 —— 首次启动就弹窗提醒用户正确安装。
+enum InstallLocation {
+    case applications                    // 在「应用程序」里（正确）
+    case development                     // 开发/自检路径（dist/、/tmp），不提醒
+    case misplaced(String)               // 位置不对，附给用户看的说明
+
+    static let alertTitle = "请先把 NewWin 装进「应用程序」文件夹"
+
+    static func alertBody(detail: String) -> String {
+        """
+        检测到 NewWin 现在没在「应用程序」里运行：
+        \(detail)
+
+        正确安装只要 3 步：
+        1. 退出 NewWin
+        2. 把 NewWin 拖进「应用程序」文件夹（点下面「打开「应用程序」文件夹」可直接打开）
+        3. 从「应用程序」里重新双击 NewWin 打开
+
+        直接在安装包里运行，系统会把 NewWin 放到临时路径，授权、开机自启和自动更新都会失效。
+        """
+    }
+
+    static func current(
+        bundlePath: String = ProcessInfo.processInfo.environment["NEWWIN_FAKE_BUNDLE_PATH"] ?? Bundle.main.bundlePath
+    ) -> InstallLocation {
+        if bundlePath.hasPrefix("/Applications/") || bundlePath.hasPrefix(NSHomeDirectory() + "/Applications/") {
+            return .applications
+        }
+        // 开发/自检路径不打扰（dist/、/tmp）
+        if bundlePath.contains("/dist/") || bundlePath.hasPrefix("/tmp/") || bundlePath.hasPrefix("/private/tmp/") {
+            return .development
+        }
+        if bundlePath.contains("/AppTranslocation/") {
+            return .misplaced("· 系统临时只读路径（App Translocation）—— 说明是直接在安装包或「下载」文件夹里双击打开的")
+        }
+        return .misplaced("· 当前路径：\(bundlePath)")
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let finderBundleID = "com.apple.finder"
@@ -36,6 +77,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var warnedAccessibility = false
     /// 开机自启未生效时的引导弹窗每次运行只弹一次
     private var warnedLoginItem = false
+    /// 没装进「应用程序」时的提醒每次运行只弹一次
+    private var warnedInstallLocation = false
+    /// 新建窗口用的 AppleScript 复用缓存（避免每次点击都重新编译脚本）
+    private var cachedCreateScript: NSAppleScript?
+    private var cachedCreateScriptSource: String?
     private let logQueue = DispatchQueue(label: "com.fancg.newwin.filelog")
 
     // MARK: - 生命周期
@@ -161,6 +207,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         UpdateInstaller.shared.cleanStale()
 
+        // 自检入口：--check-install 输出安装位置判断（可配合 NEWWIN_FAKE_BUNDLE_PATH 模拟不同路径）
+        if CommandLine.arguments.contains("--check-install") {
+            switch InstallLocation.current() {
+            case .applications:
+                print("INSTALL=applications（已装进应用程序，不提醒）")
+            case .development:
+                print("INSTALL=development（开发/测试路径，不提醒）")
+            case .misplaced(let detail):
+                print("INSTALL=misplaced（\(detail)）")
+                presentInstallLocationAlertIfNeeded()
+            }
+            fflush(stdout)
+            exit(0)
+        }
+
         if isDryRun {
             log("dry-run：不启动监听、不执行窗口动作")
             return
@@ -175,7 +236,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // 主动引导，不等用户自己发现：辅助功能未授权 / 开机自启被系统阻止时逐项弹窗说明
+        // 主动引导，不等用户自己发现：先提醒是否正确安装（放进「应用程序」），
+        // 再逐项检查辅助功能权限 / 开机自启。
+        // 只有真实启动（无命令行参数）才提醒，自检、--settings、--dry-run 不打扰。
+        if CommandLine.arguments.count <= 1 {
+            presentInstallLocationAlertIfNeeded()
+        }
         guideAfterLaunch()
 
         // 静默检查更新：启动 6 秒后查一次，24 小时内只查一次；不弹窗、不打扰。
@@ -192,6 +258,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 带命令行参数（测试/自检）或位于开发目录 dist/ 下时不碰登录项，避免污染系统登录项
     private var shouldAutoConfigureLoginItem: Bool {
         CommandLine.arguments.count <= 1 && !Bundle.main.bundlePath.contains("/dist/")
+    }
+
+    /// 提醒用户正确安装：没装在「应用程序」里（比如直接在 DMG / 下载文件夹里双击）时弹窗，
+    /// 说清为什么、怎么拖进「应用程序」。每次运行只弹一次；用户选「仍要运行」不阻拦。
+    private func presentInstallLocationAlertIfNeeded() {
+        guard !warnedInstallLocation else { return }
+        guard case .misplaced(let detail) = InstallLocation.current() else { return }
+        warnedInstallLocation = true
+        log("安装位置提醒：\(detail)")
+        // 自检/文案核对用：只打印不弹窗
+        if ProcessInfo.processInfo.environment["NEWWIN_INSTALL_ALERT_DRYRUN"] == "1" {
+            print("=== install alert ===")
+            print(InstallLocation.alertTitle)
+            print("---")
+            print(InstallLocation.alertBody(detail: detail))
+            print("=== /install alert ===")
+            fflush(stdout)
+            return
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = InstallLocation.alertTitle
+        alert.informativeText = InstallLocation.alertBody(detail: detail)
+        alert.addButton(withTitle: "打开「应用程序」文件夹")
+        alert.addButton(withTitle: "退出 NewWin")
+        alert.addButton(withTitle: "仍要运行")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
+            NSApp.terminate(nil)
+        case .alertSecondButtonReturn:
+            NSApp.terminate(nil)
+        default:
+            break
+        }
     }
 
     /// 启动后主动检查两项「需要用户手动处理」的事，逐项弹窗给出路径与直达按钮：
@@ -415,30 +516,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Dock 上的访达图标被点击：
     /// - 点击时访达不在前台 → 系统默认反应就是「唤起访达窗口；没有窗口则新建」，正好符合预期，不插手；
-    /// - 点击时访达已在前台 → 系统可能什么都不做或只把窗口提到前面，由 NewWin 补一个新访达窗口。
-    ///   若系统自己已经新开了一个（例如原本一个窗口都没有），就不重复创建。
+    /// - 点击时访达已在前台、一个窗口都没有 → 系统自己会新建一个，不插手（只留 0.8 秒兜底补建）；
+    /// - 点击时访达已在前台、已有窗口 → 系统什么都不做，NewWin **立即**补一个新访达窗口。
+    ///
+    /// 速度优化（1.4.18）：不再像之前那样固定等 0.30 秒再看窗口数——
+    /// 日志已验证「系统会新开窗口」只发生在原本 0 个窗口的情况，已有窗口时系统不会开，
+    /// 所以直接按窗口数决定，去掉人为延时。
     private func finderDockIconClicked() {
         let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        log("访达 Dock 图标被点击：点击时前台 = \(front ?? "nil")")
+        let before = finderOnScreenWindowCount()
+        log("访达 Dock 图标被点击：点击时前台 = \(front ?? "nil")，访达窗口数 = \(before)")
         guard front == finderBundleID else {
             log("访达不在前台 → 交给系统默认处理")
             return
         }
-
-        let before = finderOnScreenWindowCount()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
-            guard let self else { return }
-            let after = self.finderOnScreenWindowCount()
-            if after > before {
-                self.log("系统已新开访达窗口（窗口数 \(before) → \(after)），不重复创建")
-                return
+        if before == 0 {
+            // 访达在前台且没有窗口：系统自己会新建。只留兜底，万一 0.8 秒后仍没有窗口再补建。
+            log("访达在前台且当前没有访达窗口 → 交给系统新建（0.8 秒后仍无窗口才补建）")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, self.finderOnScreenWindowCount() == 0 else { return }
+                self.log("0.8 秒后仍无访达窗口 → NewWin 补建")
+                self.performCreateNewFinderWindow()
             }
-            self.log("访达在前台且系统未新开窗口（窗口数 \(before)）→ NewWin 新建访达窗口")
-            if !self.createNewFinderWindow() {
-                self.fallbackNewWindow()
-                if DockClickWatcher.automationStatus() != .authorized {
-                    self.presentAutomationAlertIfNeeded()
-                }
+            return
+        }
+        log("访达在前台且已有窗口（\(before) 个）→ NewWin 立即新建访达窗口")
+        performCreateNewFinderWindow()
+    }
+
+    /// 真正新建访达窗口，并记录从开始到完成的耗时（毫秒，写日志用于验证响应速度）
+    private func performCreateNewFinderWindow() {
+        let start = DispatchTime.now()
+        let ok = createNewFinderWindow()
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
+        log(String(format: "新建访达窗口%@，耗时 %.0f ms", ok ? "完成" : "失败", ms))
+        if !ok {
+            fallbackNewWindow()
+            if DockClickWatcher.automationStatus() != .authorized {
+                presentAutomationAlertIfNeeded()
             }
         }
     }
@@ -526,10 +641,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - AppleScript（主路径）
 
+    /// 执行 AppleScript；新建窗口脚本会被缓存复用（同一文件夹时不再每次重新编译），省下编译耗时
     @discardableResult
-    private func runAppleScript(_ source: String) -> Bool {
+    private func runAppleScript(_ source: String, cacheAsCreateScript: Bool = false) -> Bool {
         var error: NSDictionary?
-        guard let script = NSAppleScript(source: source) else { return false }
+        let script: NSAppleScript
+        if cacheAsCreateScript, cachedCreateScriptSource == source, let cached = cachedCreateScript {
+            script = cached
+        } else {
+            guard let compiled = NSAppleScript(source: source) else { return false }
+            if cacheAsCreateScript {
+                cachedCreateScriptSource = source
+                cachedCreateScript = compiled
+            }
+            script = compiled
+        }
         _ = script.executeAndReturnError(&error)
         if let error {
             let code = error[NSAppleScript.errorNumber] ?? "?"
@@ -547,16 +673,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .replacingOccurrences(of: "\"", with: "\\\"")
     }
 
-    /// 新建一个访达窗口，打开设置里指定的文件夹（默认：用户主目录）
+    /// 新建一个访达窗口，打开设置里指定的文件夹（默认：用户主目录）。
+    /// 访达此时一定在前台（调用前已检查），所以脚本里不再多写一句 activate（少一个 Apple Event 往返）。
     private func createNewFinderWindow() -> Bool {
         let path = targetFolderPathScript
         log("新建窗口的文件夹 = \(SettingsStore.currentFolderURL.path)")
         return runAppleScript("""
         tell application "Finder"
-            activate
             make new Finder window to (POSIX file "\(path)" as alias)
         end tell
-        """)
+        """, cacheAsCreateScript: true)
     }
 
     // MARK: - 兜底（用户拒绝自动化权限时，不依赖 Apple Events）
@@ -597,7 +723,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 日志同时写 stderr（终端启动时可见）和 ~/Library/Logs/NewWin.log（从访达启动时用于远程排障）
     private func log(_ msg: String) {
         let fmt = DateFormatter()
-        fmt.dateFormat = "MM-dd HH:mm:ss"
+        fmt.dateFormat = "MM-dd HH:mm:ss.SSS"
         let line = "[\(fmt.string(from: Date()))] [NewWin] \(msg)\n"
         if let data = line.data(using: .utf8) {
             FileHandle.standardError.write(data)
