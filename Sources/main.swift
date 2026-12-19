@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var warnedAutomation = false
     /// 未授权辅助功能时的引导弹窗每次运行只弹一次
     private var warnedAccessibility = false
+    /// 开机自启未生效时的引导弹窗每次运行只弹一次
+    private var warnedLoginItem = false
     private let logQueue = DispatchQueue(label: "com.fancg.newwin.filelog")
 
     // MARK: - 生命周期
@@ -98,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print("snapshot=" + (shot ? out : "failed"))
                 let quitOK = SettingsWindowController.shared.hasButton(titled: "退出 NewWin")
                 print("退出按钮=" + (quitOK ? "存在" : "缺失"))
+                print("loginitem=\(LoginItem.statusDescription)")
                 print("layout: " + SettingsWindowController.shared.headerLayoutReport())
                 let aligned = vals.count == prefixes.count && ((vals.max() ?? 0) - (vals.min() ?? 0) < 0.6) && quitOK
                 print(aligned ? "PASS 关于区文字左边缘对齐且退出按钮存在" : "FAIL 自检未通过")
@@ -169,14 +172,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // 还没拿到「辅助功能」权限：把设置窗口亮出来，并弹出明确的权限引导，
-        // 否则软件在后台没有 Dock 图标，用户不知道它在跑、也不知道要去 系统设置 哪里开权限。
-        if !DockClickWatcher.isTrusted {
-            SettingsWindowController.shared.show()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.presentAccessibilityGuideIfNeeded()
-            }
-        }
+        // 主动引导，不等用户自己发现：辅助功能未授权 / 开机自启被系统阻止时逐项弹窗说明
+        guideAfterLaunch()
 
         // 静默检查更新：启动 6 秒后查一次，24 小时内只查一次；不弹窗、不打扰。
         // 发现新版且开启了自动更新（默认开启）→ 后台直接下载、校验、替换、重启，
@@ -189,11 +186,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 带命令行参数（测试/自检）或位于开发目录 dist/ 下时不碰登录项，避免污染系统登录项
+    private var shouldAutoConfigureLoginItem: Bool {
+        CommandLine.arguments.count <= 1 && !Bundle.main.bundlePath.contains("/dist/")
+    }
+
+    /// 启动后主动检查两项「需要用户手动处理」的事，逐项弹窗给出路径与直达按钮：
+    /// 1) 辅助功能未授权 → 亮出设置窗口 + 权限引导（同时说明开机自启已自动开启）；
+    /// 2) 开机自启没生效（被系统禁止 / 注册失败）→ 登录项引导，带「打开登录项设置…」直达。
+    private func guideAfterLaunch() {
+        if !DockClickWatcher.isTrusted {
+            SettingsWindowController.shared.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self else { return }
+                // runModal 会等用户关掉第一个引导弹窗，再检查下一项
+                self.presentAccessibilityGuideIfNeeded()
+                self.presentLoginItemGuideIfNeeded()
+            }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.presentLoginItemGuideIfNeeded()
+            }
+        }
+    }
+
     /// 登录时自动启动：默认开启（NewWin 无 Dock 图标、菜单栏图标又可隐藏，不自启等于重启后失效）。
-    /// 用户关掉后不再自动注册；带命令行参数（测试/自检）或位于开发目录 dist/ 下时不注册，避免污染系统登录项。
+    /// 用户关掉后不再自动注册。
     private func configureLoginItemOnLaunch() {
-        guard CommandLine.arguments.count <= 1 else { return }
-        guard !Bundle.main.bundlePath.contains("/dist/") else { return }
+        guard shouldAutoConfigureLoginItem else { return }
         guard SettingsStore.launchAtLogin else {
             log("登录时自动启动：用户已关闭")
             return
@@ -206,6 +226,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("登录时自动启动注册失败：\(err)")
         } else {
             log("登录时自动启动：已注册（状态 \(LoginItem.statusDescription)）")
+        }
+    }
+
+    /// 开机自启没生效（被系统禁止在后台运行、或注册失败）时主动弹窗：
+    /// 不等到用户重启电脑后发现不能自动待命才知道。用户自己关掉的功能不打扰。
+    private func presentLoginItemGuideIfNeeded() {
+        guard !warnedLoginItem, shouldAutoConfigureLoginItem, SettingsStore.launchAtLogin else { return }
+        guard !LoginItem.isEnabled else { return }
+        warnedLoginItem = true
+        log("开机自启未生效（状态 \(LoginItem.statusDescription)）→ 弹出登录项引导")
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        if LoginItem.requiresApproval {
+            alert.messageText = "还需要允许 NewWin 开机自动启动"
+            alert.informativeText = """
+            NewWin 已登记为登录项，但被系统禁止了，所以重启电脑后它不会自动在后台待命。
+
+            点下面「打开登录项设置…」，在 系统设置 → 通用 → 登录项（新系统叫「登录项与扩展」）里把 NewWin 打开即可。允许后不用重启电脑，下次开机会自动启动。
+            """
+        } else {
+            alert.messageText = "NewWin 没能自动开启「开机自动启动」"
+            alert.informativeText = """
+            NewWin 要登录时自动启动，重启电脑后才能自动在后台待命；否则重启后点访达图标不会多开窗口。
+
+            点下面「打开登录项设置…」，在 系统设置 → 通用 → 登录项（新系统叫「登录项与扩展」）里把 NewWin 加到「登录时打开」并打开开关。也可以在 NewWin 设置窗口里勾选「登录时自动启动」重试一次。
+            """
+        }
+        alert.addButton(withTitle: "打开登录项设置…")
+        alert.addButton(withTitle: "稍后")
+        if alert.runModal() == .alertFirstButtonReturn {
+            LoginItem.openSystemSettingsLoginItems()
         }
     }
 
@@ -407,6 +458,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         2. 自动化（新建访达窗口）
            第一次点访达图标时系统会问「是否允许 NewWin 控制访达」，点「允许」。
+
+        3. 开机自动启动（默认已自动开启，无需操作）
+           NewWin 已登记到 系统设置 → 通用 → 登录项，重启电脑后会自动在后台待命；如果被系统拦下，还会再弹窗提示你去登录项里允许。
 
         如果首次打开 NewWin 时被系统拦截（提示「无法验证开发者」）：在 系统设置 → 隐私与安全性 拉到最底部，点「仍要打开」。
         """

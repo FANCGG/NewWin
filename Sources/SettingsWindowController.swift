@@ -705,9 +705,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         menuBarCheckbox?.state = SettingsStore.showMenuBarIcon ? .on : .off
         autoUpdateCheckbox?.state = SettingsStore.autoUpdate ? .on : .off
         loginCheckbox?.state = LoginItem.isEnabled ? .on : .off
-        if LoginItem.requiresApproval {
-            loginCheckbox?.toolTip = "已注册但被系统禁止：请在 系统设置 → 通用 → 登录项 里允许 NewWin"
+        if LoginItem.isEnabled {
+            loginCheckbox?.title = "登录时自动启动（重启后自动在后台待命）"
+            loginCheckbox?.toolTip = "NewWin 已登记为登录项，重启电脑后会自动在后台启动"
+        } else if LoginItem.requiresApproval {
+            loginCheckbox?.title = "登录时自动启动（被系统禁止，需到 登录项 里允许）"
+            loginCheckbox?.toolTip = "被系统禁止了：勾选后会弹窗，点「打开登录项设置」在 系统设置 → 通用 → 登录项 里允许 NewWin"
         } else {
+            loginCheckbox?.title = "登录时自动启动（重启后自动在后台待命）"
             loginCheckbox?.toolTip = nil
         }
         refreshPermissionUI()
@@ -947,7 +952,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if let err = LoginItem.setEnabled(want) {
             let alert = NSAlert()
             alert.messageText = want ? "没能开启登录时自动启动" : "没能关闭登录时自动启动"
-            alert.informativeText = err + "\n\n也可以在 系统设置 → 通用 → 登录项 里手动设置。"
+            alert.informativeText = err + "\n\n也可以在 系统设置 → 通用 → 登录项（新系统叫「登录项与扩展」）里手动打开 NewWin。"
             alert.addButton(withTitle: "打开登录项设置")
             alert.addButton(withTitle: "好")
             if alert.runModal() == .alertFirstButtonReturn {
@@ -955,10 +960,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             }
         } else if want && LoginItem.requiresApproval {
             let alert = NSAlert()
-            alert.messageText = "需要在系统设置里允许 NewWin"
-            alert.informativeText = "请在 系统设置 → 通用 → 登录项 中允许 NewWin 在后台运行。"
+            alert.messageText = "需要在系统设置里允许 NewWin 开机自动启动"
+            alert.informativeText = "请在 系统设置 → 通用 → 登录项（新系统叫「登录项与扩展」）里把 NewWin 打开，允许后下次开机会自动在后台待命。"
             alert.addButton(withTitle: "打开登录项设置")
-            alert.addButton(withTitle: "好")
+            alert.addButton(withTitle: "稍后")
             if alert.runModal() == .alertFirstButtonReturn {
                 LoginItem.openSystemSettingsLoginItems()
             }
