@@ -227,10 +227,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         autoRow.alignment = .centerY
         autoRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let permHint = NSTextField(wrappingLabelWithString: "辅助功能：到 系统设置 → 隐私与安全性 → 辅助功能 勾选 NewWin，用于监听点按。自动化：允许 NewWin 控制访达，用于新建窗口；第一次点 Dock 图标时系统会问，点「允许」即可；若误点了「不允许」，在上方「自动化权限」点「打开设置…」勾选 NewWin 的「访达」。NewWin 只调用访达开窗，不读取也不上传任何文件。")
+        let permHint = NSTextField(wrappingLabelWithString: "点「打开系统设置…」后在 系统设置 → 隐私与安全性 → 辅助功能 里打开 NewWin 的开关（列表里没有 NewWin 就点「+」从 应用程序 添加）。首次新建窗口时系统会问「是否允许控制访达」，点「允许」；误点拒绝则在上方「自动化权限」点「打开设置…」勾选 NewWin 的「访达」。NewWin 只调用访达开窗，不读取也不上传任何文件。")
         permHint.font = NSFont.systemFont(ofSize: 11)
         permHint.textColor = NSColor.secondaryLabelColor
-        permHint.maximumNumberOfLines = 4
+        permHint.maximumNumberOfLines = 5
         permHint.translatesAutoresizingMaskIntoConstraints = false
         permHintLabel = permHint
 
@@ -725,7 +725,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         } else {
             permStatusLabel?.stringValue = "辅助功能权限：未授权 —— 点访达图标暂时不会多开窗口"
             permStatusLabel?.textColor = NSColor.systemOrange
-            permButton?.title = "去授权…"
+            permButton?.title = "打开系统设置…"
             permButton?.isEnabled = true
             permHintLabel?.isHidden = false
         }
@@ -755,7 +755,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func requestAccessibility() {
+        // 先触发系统授权弹窗（会把 NewWin 加进辅助功能列表）；
+        // 之前拒绝过导致系统不再弹窗时，0.8 秒后仍在未授权状态就直接打开辅助功能设置面板
         DockClickWatcher.requestTrust()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            if !DockClickWatcher.isTrusted {
+                DockClickWatcher.openAccessibilitySettings()
+            }
+        }
     }
 
     @objc private func requestAutomationPermission() {

@@ -32,6 +32,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastAutomationState: DockClickWatcher.AutomationPermission?
     /// 自动化权限未授权导致新建失败的提示框每次运行只弹一次，避免反复打扰
     private var warnedAutomation = false
+    /// 未授权辅助功能时的引导弹窗每次运行只弹一次
+    private var warnedAccessibility = false
     private let logQueue = DispatchQueue(label: "com.fancg.newwin.filelog")
 
     // MARK: - 生命周期
@@ -167,12 +169,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        // 还没拿到「辅助功能」权限：把设置窗口亮出来并弹出授权引导，
-        // 否则软件在后台没有 Dock 图标，用户不知道它在跑、也不知道要授权。
+        // 还没拿到「辅助功能」权限：把设置窗口亮出来，并弹出明确的权限引导，
+        // 否则软件在后台没有 Dock 图标，用户不知道它在跑、也不知道要去 系统设置 哪里开权限。
         if !DockClickWatcher.isTrusted {
             SettingsWindowController.shared.show()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                DockClickWatcher.requestTrust()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                self?.presentAccessibilityGuideIfNeeded()
             }
         }
 
@@ -382,6 +384,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.fallbackNewWindow()
                 if DockClickWatcher.automationStatus() != .authorized {
                     self.presentAutomationAlertIfNeeded()
+                }
+            }
+        }
+    }
+
+    /// 未授权「辅助功能」时的引导弹窗：一次说清「去哪里开、怎么开」——
+    /// 1) 辅助功能：系统设置 → 隐私与安全性 → 辅助功能，打开 NewWin 开关；
+    /// 2) 自动化：首次点访达图标时系统弹窗点「允许」；
+    /// 3) 下载后首次打开被系统拦截（无法验证开发者）：系统设置 → 隐私与安全性 拉到底部点「仍要打开」。
+    private func presentAccessibilityGuideIfNeeded() {
+        guard !warnedAccessibility, !DockClickWatcher.isTrusted else { return }
+        warnedAccessibility = true
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.messageText = "还需要你手动打开「辅助功能」权限"
+        alert.informativeText = """
+        NewWin 需要两项系统权限，授权后不用重启，会自动开始工作：
+
+        1. 辅助功能（监听访达图标的点击）
+           点下方「打开系统设置…」，在 系统设置 → 隐私与安全性 → 辅助功能 里打开 NewWin 的开关。
+
+        2. 自动化（新建访达窗口）
+           第一次点访达图标时系统会问「是否允许 NewWin 控制访达」，点「允许」。
+
+        如果首次打开 NewWin 时被系统拦截（提示「无法验证开发者」）：在 系统设置 → 隐私与安全性 拉到最底部，点「仍要打开」。
+        """
+        alert.addButton(withTitle: "打开系统设置…")
+        alert.addButton(withTitle: "稍后")
+        if alert.runModal() == .alertFirstButtonReturn {
+            // 先走系统弹窗（会把 NewWin 加进辅助功能列表）；
+            // 如果之前拒绝过导致系统不再弹窗，就直接打开辅助功能设置面板兜底。
+            DockClickWatcher.requestTrust()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                if !DockClickWatcher.isTrusted {
+                    DockClickWatcher.openAccessibilitySettings()
                 }
             }
         }

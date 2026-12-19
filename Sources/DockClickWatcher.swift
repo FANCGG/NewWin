@@ -37,6 +37,13 @@ final class DockClickWatcher {
         AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
     }
 
+    /// 打开 系统设置 → 隐私与安全性 → 辅助功能（用户手动打开 NewWin 开关的地方）
+    static func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     // MARK: - 自动化权限（控制访达，新建窗口必需）
 
     /// 「允许 NewWin 控制访达」的授权状态。对应 系统设置 → 隐私与安全性 → 自动化。

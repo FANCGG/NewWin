@@ -70,6 +70,7 @@ ditto -c -k --keepParent "$APP" "$ZIP"
 echo "==> 制作 DMG 安装镜像…"
 ditto "$APP" "$STAGE/$APP_NAME.app"
 ln -s /Applications "$STAGE/Applications"
+cp "$ROOT/Resources/安装说明（首次打开必看）.txt" "$STAGE/安装说明（首次打开必看）.txt"
 cp "$APP/Contents/Resources/AppIcon.icns" "$STAGE/.VolumeIcon.icns"
 xcrun SetFile -a C "$STAGE" 2>/dev/null || true
 DMG="$ROOT/dist/${APP_NAME}-${VERSION}.dmg"
