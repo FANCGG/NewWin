@@ -111,6 +111,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var automationStatusLabel: NSTextField?
     private var automationButton: NSButton?
     private var headerIconView: NSImageView?
+    private var uninstallHintLabel: NSTextField?
 
     private override init() {
         super.init()
@@ -458,6 +459,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         updateLinkBtn.toolTip = "在浏览器中打开更新页"
         updateLinkBtn.translatesAutoresizingMaskIntoConstraints = false
 
+        // 卸载顺序：必须「先退出进程，再删 App」——NewWin 是后台常驻程序，
+        // 运行中把 App 拖进废纸篓不会结束进程，会继续留在后台。
+        let uninstallHint = NSTextField(wrappingLabelWithString: "卸载：① 先点本窗口的「退出 NewWin」（或菜单栏 NewWin 图标 →「退出 NewWin」）；② 再把 NewWin 从「应用程序」拖到废纸篓；③ 卸载后可在 系统设置 → 通用 → 登录项与扩展 里移除残留的 NewWin 条目。后台常驻软件只删 App 不会自动退出，先退出再删才干净。")
+        uninstallHint.font = NSFont.systemFont(ofSize: 11)
+        uninstallHint.textColor = NSColor.secondaryLabelColor
+        uninstallHint.maximumNumberOfLines = 5
+        uninstallHint.translatesAutoresizingMaskIntoConstraints = false
+        uninstallHintLabel = uninstallHint
+
         let autoCheck = NSButton(
             checkboxWithTitle: "自动更新（发现新版本自动下载安装，无需手动退出旧版）",
             target: self,
@@ -501,7 +511,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             autoCheck, loginCheck, menuCheck,
             hintLabel,
             separator3,
-            aboutTitle, versionRow, stateLabel, bar, devLabel, linksRow, updateLinkBtn,
+            aboutTitle, versionRow, stateLabel, bar, devLabel, linksRow, updateLinkBtn, uninstallHint,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -528,6 +538,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.setCustomSpacing(8, after: bar)
         stack.setCustomSpacing(8, after: devLabel)
         stack.setCustomSpacing(4, after: linksRow)
+        stack.setCustomSpacing(12, after: updateLinkBtn)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         // 内容装进滚动视图：固定窗口高度，内容长了可以滚动（与 Nod 设置窗口一致）
@@ -579,6 +590,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             bar.widthAnchor.constraint(equalTo: stack.widthAnchor),
             linksRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
             updateLinkBtn.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
+            uninstallHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
         ])
 
         return w
@@ -679,6 +691,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             let r = icon.convert(icon.bounds, to: doc)
             lines.append("icon:y=\(String(format: "%.1f", r.minY)),\(Int(r.width))x\(Int(r.height)),image=\(icon.image == nil ? "nil" : "ok")")
         }
+        if let hint = uninstallHintLabel {
+            let r = hint.convert(hint.bounds, to: doc)
+            lines.append("卸载说明:y=\(String(format: "%.1f", r.minY)),\(Int(r.width))x\(Int(r.height))")
+        }
         lines.append("window=\(Int(window.frame.width))x\(Int(window.frame.height))")
         return lines.joined(separator: " | ")
     }
@@ -691,6 +707,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             return v.subviews.contains { visit($0) }
         }
         return visit(content)
+    }
+
+    /// 自检用：卸载说明是否已显示在设置窗口内，且文案包含「先退出再删」的关键步骤
+    func hasUninstallHint() -> Bool {
+        guard let label = uninstallHintLabel, label.superview != nil else { return false }
+        return label.stringValue.contains("退出 NewWin") && label.stringValue.contains("废纸篓")
     }
 
     // MARK: - 刷新显示

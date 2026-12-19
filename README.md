@@ -40,6 +40,24 @@
 2. **两项权限都要给，27.3 起改完还要重开软件。** 打开 NewWin 设置窗口，「设置」区里第一行（macOS 27.3 起叫「系统与 App 保护覆盖」，旧系统叫「辅助功能权限」）和「自动化权限」都该显示已授权；未授权就点行尾的「打开系统设置…」。**macOS 27.3 起，在系统设置里授权或改权限后，必须点设置窗口的「重新打开 NewWin」（或退出后从「应用程序」重开）才生效。** 自动化权限若被拒绝过，点它旁边的按钮去 `隐私与安全性 → 自动化` 勾选 NewWin 下的「访达」。
 3. **看日志。** 还不行就打开 `~/Library/Logs/NewWin.log`（访达里按 ⇧⌘G 粘贴这个路径），最后几行会写明点击时前台是谁、哪一步失败。
 
+## 卸载
+
+NewWin 是后台常驻程序，**只把 App 拖进废纸篓不会结束正在运行的进程**，会继续留在后台。按下面顺序才卸得干净：
+
+1. **先退出进程**：打开 NewWin 设置窗口点「退出 NewWin」，或点菜单栏 NewWin 图标 →「退出 NewWin」；窗口打不开就打开「活动监视器」搜 `NewWin` 结束进程（终端 `killall NewWin` 也行）
+2. **再删 App**：把「应用程序」里的 `NewWin.app` 拖到废纸篓并清空
+3. **清登录项**：`系统设置 → 通用 → 登录项与扩展`，看「登录时打开」里有没有 NewWin（或失效的「？」项），有就选中点「−」移除
+4. **清授权（可选）**：`系统设置 → 隐私与安全性` 的「系统与 App 保护覆盖 / 自动化 / 辅助功能」里，把 NewWin 的条目选中点「−」删掉
+
+想连偏好和日志一起清掉，终端执行：
+
+```bash
+defaults delete com.fancg.newwin 2>/dev/null
+rm -rf ~/Library/Caches/com.fancg.newwin ~/Library/HTTPStorages/com.fancg.newwin \
+       ~/Library/Preferences/com.fancg.newwin.plist \
+       ~/Library/Logs/NewWin.log ~/Library/Logs/NewWinUpdate.log
+```
+
 ## 小提示
 
 - 设置入口：菜单栏 NewWin 图标 →「设置…」；隐藏了菜单栏图标时，双击「应用程序」或启动台里的 NewWin 也能打开设置
