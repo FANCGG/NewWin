@@ -106,6 +106,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private var permStatusLabel: NSTextField?
     private var permButton: NSButton?
+    private var relaunchButton: NSButton?
     private var permHintLabel: NSTextField?
     private var automationStatusLabel: NSTextField?
     private var automationButton: NSButton?
@@ -193,10 +194,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         permBtn.font = NSFont.systemFont(ofSize: 11.5)
         permButton = permBtn
 
+        // macOS 27.3 起新授权只对新启动的进程生效：授权后必须退出重开，这里放一个一键「重新打开」
+        let relaunchBtn = NSButton(title: "重新打开 NewWin", target: self, action: #selector(relaunchAfterPermissionChange))
+        relaunchBtn.bezelStyle = .rounded
+        relaunchBtn.controlSize = .small
+        relaunchBtn.font = NSFont.systemFont(ofSize: 11.5)
+        relaunchBtn.toolTip = "授权或修改权限后，退出并重新打开 NewWin 才会生效"
+        relaunchBtn.isHidden = true
+        relaunchButton = relaunchBtn
+
         let permSpacer = NSView()
         permSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
         permSpacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        let permRow = NSStackView(views: [permLabel, permSpacer, permBtn])
+        let permRow = NSStackView(views: [permLabel, permSpacer, relaunchBtn, permBtn])
         permRow.orientation = .horizontal
         permRow.spacing = 8
         permRow.alignment = .centerY
@@ -227,10 +237,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         autoRow.alignment = .centerY
         autoRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let permHint = NSTextField(wrappingLabelWithString: "点「打开系统设置…」后在 系统设置 → 隐私与安全性 → 辅助功能 里打开 NewWin 的开关（列表里没有 NewWin 就点「+」从 应用程序 添加）。首次新建窗口时系统会问「是否允许控制访达」，点「允许」；误点拒绝则在上方「自动化权限」点「打开设置…」勾选 NewWin 的「访达」。NewWin 只调用访达开窗，不读取也不上传任何文件。")
+        let permHint = NSTextField(wrappingLabelWithString: Self.accessibilityHintText)
         permHint.font = NSFont.systemFont(ofSize: 11)
         permHint.textColor = NSColor.secondaryLabelColor
-        permHint.maximumNumberOfLines = 5
+        permHint.maximumNumberOfLines = 8
         permHint.translatesAutoresizingMaskIntoConstraints = false
         permHintLabel = permHint
 
@@ -721,20 +731,37 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// 辅助功能权限状态（监听对访达 Dock 图标点击所需）
     private func refreshPermissionUI() {
         let trusted = DockClickWatcher.isTrusted
+        let newModel = DockClickWatcher.isNewPermissionModel
         if trusted {
-            permStatusLabel?.stringValue = "辅助功能权限：已授权，正在监听访达图标点击"
+            permStatusLabel?.stringValue = "\(DockClickWatcher.permissionPanelName)：已授权，正在监听访达图标点击"
             permStatusLabel?.textColor = NSColor.secondaryLabelColor
             permButton?.title = "已授权"
             permButton?.isEnabled = false
             permHintLabel?.isHidden = true
+            relaunchButton?.isHidden = true
         } else {
-            permStatusLabel?.stringValue = "辅助功能权限：未授权 —— 点访达图标暂时不会多开窗口"
+            if newModel {
+                permStatusLabel?.stringValue = "系统与 App 保护覆盖：未授权"
+            } else {
+                permStatusLabel?.stringValue = "辅助功能权限：未授权 —— 点访达图标暂时不会多开窗口"
+            }
             permStatusLabel?.textColor = NSColor.systemOrange
             permButton?.title = "打开系统设置…"
             permButton?.isEnabled = true
+            permHintLabel?.stringValue = Self.accessibilityHintText
             permHintLabel?.isHidden = false
+            // 27.3 起新授权只对新启动的进程生效，显示一键重新打开按钮
+            relaunchButton?.isHidden = !newModel
         }
         refreshAutomationUI()
+    }
+
+    /// 未授权时显示的说明文字（按系统版本区分：macOS 27.3 起授权方式改为「系统与 App 保护覆盖」）
+    private static var accessibilityHintText: String {
+        if DockClickWatcher.isNewPermissionModel {
+            return "macOS 27.3 起授权方式变了：原「辅助功能」改为「系统与 App 保护覆盖」。点「打开系统设置…」→ 在 系统设置 → 隐私与安全性 → 系统与 App 保护覆盖 里点「+」选 NewWin → 点「覆盖系统保护」（不要选「选取 App」）→ 逐项点确认 → 点「允许系统与 App 保护覆盖」并验证密码或触控 ID。授权后点上方「重新打开 NewWin」才生效。自动化权限：第一次点访达图标时系统会问「是否允许 NewWin 控制访达」，点「允许」；误点拒绝则在上方「自动化权限」点按钮去 隐私与安全性 → 自动化 勾选 NewWin 的「访达」。"
+        }
+        return "点「打开系统设置…」后在 系统设置 → 隐私与安全性 → 辅助功能 里打开 NewWin 的开关（列表里没有 NewWin 就点「+」从 应用程序 添加）。首次新建窗口时系统会问「是否允许控制访达」，点「允许」；误点拒绝则在上方「自动化权限」点「打开设置…」勾选 NewWin 的「访达」。NewWin 只调用访达开窗，不读取也不上传任何文件。"
     }
 
     /// 自动化权限（允许 NewWin 控制访达）的状态显示：
@@ -760,6 +787,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func requestAccessibility() {
+        if DockClickWatcher.isNewPermissionModel {
+            // macOS 27.3 起要在「系统与 App 保护覆盖」里手动点「+」添加并逐项确认，直接打开该面板
+            DockClickWatcher.openAccessibilitySettings()
+            return
+        }
         // 先触发系统授权弹窗（会把 NewWin 加进辅助功能列表）；
         // 之前拒绝过导致系统不再弹窗时，0.8 秒后仍在未授权状态就直接打开辅助功能设置面板
         DockClickWatcher.requestTrust()
@@ -767,6 +799,22 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             if !DockClickWatcher.isTrusted {
                 DockClickWatcher.openAccessibilitySettings()
             }
+        }
+    }
+
+    /// 退出并重新打开 NewWin：macOS 27.3 起授权更改只对新启动的进程生效
+    @objc private func relaunchAfterPermissionChange() {
+        let path = Bundle.main.bundlePath
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-n", path]
+        do {
+            try task.run()
+        } catch {
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            NSApp.terminate(nil)
         }
     }
 

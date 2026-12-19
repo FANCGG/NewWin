@@ -101,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let quitOK = SettingsWindowController.shared.hasButton(titled: "退出 NewWin")
                 print("退出按钮=" + (quitOK ? "存在" : "缺失"))
                 print("loginitem=\(LoginItem.statusDescription)")
+                print("permissionPanel=\(DockClickWatcher.permissionPanelName) newPermissionModel=\(DockClickWatcher.isNewPermissionModel)")
                 print("layout: " + SettingsWindowController.shared.headerLayoutReport())
                 let aligned = vals.count == prefixes.count && ((vals.max() ?? 0) - (vals.min() ?? 0) < 0.6) && quitOK
                 print(aligned ? "PASS 关于区文字左边缘对齐且退出按钮存在" : "FAIL 自检未通过")
@@ -449,30 +450,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         warnedAccessibility = true
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
-        alert.messageText = "还需要你手动打开「辅助功能」权限"
-        alert.informativeText = """
-        NewWin 需要两项系统权限，授权后不用重启，会自动开始工作：
+        if DockClickWatcher.isNewPermissionModel {
+            // macOS 27.3 起：原「辅助功能」改为「系统与 App 保护覆盖」，改为在设置里手动 + 添加应用并逐项确认
+            alert.messageText = "还需要在「系统与 App 保护覆盖」里授权 NewWin"
+            alert.informativeText = """
+            macOS 27.3 改了授权方式（原来的「辅助功能」已改为「系统与 App 保护覆盖」），需要手动添加 NewWin：
 
-        1. 辅助功能（监听访达图标的点击）
-           点下方「打开系统设置…」，在 系统设置 → 隐私与安全性 → 辅助功能 里打开 NewWin 的开关。
+            1. 点下面「打开系统设置…」，进入 系统设置 → 隐私与安全性 → 系统与 App 保护覆盖
+            2. 点列表左下角「+」，从 应用程序 里选 NewWin
+            3. 点「覆盖系统保护」（不要点「选取 App」，那会限制 NewWin 只能控制选中的 App）
+            4. 弹出的红色风险说明逐项点确认，最后点「允许系统与 App 保护覆盖」，用触控 ID 或密码确认
+            5. 授权完成后回到 NewWin 设置窗口，点「重新打开 NewWin」（或退出后从 应用程序 重新打开）才会生效
 
-        2. 自动化（新建访达窗口）
-           第一次点访达图标时系统会问「是否允许 NewWin 控制访达」，点「允许」。
+            自动化权限（新建窗口用）：第一次点访达图标时系统会问「是否允许 NewWin 控制访达」，点「允许」。
+            开机自动启动：默认已自动开启，无需操作。
+            首次打开被系统拦截（提示「无法验证开发者」）：系统设置 → 隐私与安全性 拉到底部点「仍要打开」。
+            """
+        } else {
+            alert.messageText = "还需要你手动打开「辅助功能」权限"
+            alert.informativeText = """
+            NewWin 需要两项系统权限，授权后不用重启，会自动开始工作：
 
-        3. 开机自动启动（默认已自动开启，无需操作）
-           NewWin 已登记到 系统设置 → 通用 → 登录项，重启电脑后会自动在后台待命；如果被系统拦下，还会再弹窗提示你去登录项里允许。
+            1. 辅助功能（监听访达图标的点击）
+               点下方「打开系统设置…」，在 系统设置 → 隐私与安全性 → 辅助功能 里打开 NewWin 的开关。
 
-        如果首次打开 NewWin 时被系统拦截（提示「无法验证开发者」）：在 系统设置 → 隐私与安全性 拉到最底部，点「仍要打开」。
-        """
+            2. 自动化（新建访达窗口）
+               第一次点访达图标时系统会问「是否允许 NewWin 控制访达」，点「允许」。
+
+            3. 开机自动启动（默认已自动开启，无需操作）
+               NewWin 已登记到 系统设置 → 通用 → 登录项，重启电脑后会自动在后台待命；如果被系统拦下，还会再弹窗提示你去登录项里允许。
+
+            如果首次打开 NewWin 时被系统拦截（提示「无法验证开发者」）：在 系统设置 → 隐私与安全性 拉到最底部，点「仍要打开」。
+            """
+        }
         alert.addButton(withTitle: "打开系统设置…")
         alert.addButton(withTitle: "稍后")
         if alert.runModal() == .alertFirstButtonReturn {
-            // 先走系统弹窗（会把 NewWin 加进辅助功能列表）；
-            // 如果之前拒绝过导致系统不再弹窗，就直接打开辅助功能设置面板兜底。
-            DockClickWatcher.requestTrust()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                if !DockClickWatcher.isTrusted {
-                    DockClickWatcher.openAccessibilitySettings()
+            if DockClickWatcher.isNewPermissionModel {
+                // 27.3 起授权必须在设置面板里手动「+」添加并逐项确认，直接打开「系统与 App 保护覆盖」面板
+                DockClickWatcher.openAccessibilitySettings()
+            } else {
+                // 先走系统弹窗（会把 NewWin 加进辅助功能列表）；
+                // 如果之前拒绝过导致系统不再弹窗，就直接打开辅助功能设置面板兜底。
+                DockClickWatcher.requestTrust()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    if !DockClickWatcher.isTrusted {
+                        DockClickWatcher.openAccessibilitySettings()
+                    }
                 }
             }
         }

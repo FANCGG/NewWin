@@ -28,6 +28,25 @@ final class DockClickWatcher {
 
     // MARK: - 权限
 
+    /// macOS 27.3（Golden Gate）起授权方式改变：原来的「辅助功能」权限改为「系统与 App 保护覆盖」，
+    /// 需要用户在 系统设置 → 隐私与安全性 → 系统与 App 保护覆盖 里点「+」添加 App、选「覆盖系统保护」、
+    /// 逐项确认风险说明，最后点「允许系统与 App 保护覆盖」；且授权后要重新打开 App 才生效。
+    static var isNewPermissionModel: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        )
+    }
+
+    /// 当前系统里这项权限在设置面板中的名字（27.3 起叫「系统与 App 保护覆盖」，之前叫「辅助功能」）
+    static var permissionPanelName: String {
+        isNewPermissionModel ? "系统与 App 保护覆盖" : "辅助功能"
+    }
+
+    /// 当前系统里去开这项权限的菜单路径
+    static var permissionSettingsPath: String {
+        "系统设置 → 隐私与安全性 → \(permissionPanelName)"
+    }
+
     /// 辅助功能是否已授权
     static var isTrusted: Bool { AXIsProcessTrusted() }
 
@@ -165,9 +184,13 @@ final class DockClickWatcher {
     static func diagnose() -> (ok: Bool, text: String) {
         var lines: [String] = []
         guard isTrusted else {
-            return (false, "AX_TRUSTED=false：未授予「辅助功能」权限，无法监听点击或读取 Dock。\n请在 系统设置 → 隐私与安全性 → 辅助功能 中打开 NewWin。")
+            let newModel = isNewPermissionModel
+                ? "\nmacOS 27.3 起：点「+」添加 NewWin → 点「覆盖系统保护」→ 逐项确认风险说明 → 点「允许系统与 App 保护覆盖」→ 退出并重新打开 NewWin。"
+                : ""
+            return (false, "AX_TRUSTED=false：未授权「\(permissionPanelName)」权限，无法监听点击或读取 Dock。\n请在 \(permissionSettingsPath) 中打开 NewWin。\(newModel)")
         }
         lines.append("AX_TRUSTED=true")
+        lines.append("PERMISSION_MODEL=\(isNewPermissionModel ? "SystemAppProtectionOverride(27.3+)" : "Accessibility")")
         lines.append("AUTOMATION=\(automationDescription(automationStatus()))")
         guard let dock = dockApplication() else {
             return (false, lines.joined(separator: "\n") + "\n找不到 Dock 进程（com.apple.dock）")
