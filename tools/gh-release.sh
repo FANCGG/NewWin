@@ -32,13 +32,11 @@ if changes:
     lines += ["## 本次更新", "", changes, ""]
 lines += [
     "## 安装", "",
-    "1. 下载 `NewWin-%s.dmg`，双击打开，把 NewWin 拖进「应用程序」（不要直接在安装包里双击运行：授权、开机自启和自动更新要求 App 在「应用程序」里；误在安装包里打开时 NewWin 会弹窗提醒并帮你打开「应用程序」文件夹）" % ver,
-    "2. **首次打开会被系统拦截（自签名软件未做 Apple 公证，属正常现象）**：弹窗点「完成」→ 打开 **系统设置 → 隐私与安全性** → 拉到最下面点「已阻止 NewWin.app 使用」旁的 **「仍要打开」** → 输入开机密码 → 再点「仍要打开」",
-    "3. 打开 NewWin 后按弹窗引导开启监听/控制权限：",
-    "   - **macOS 27.3 及以上**：弹窗点「打开系统设置…」→ `隐私与安全性 → 系统与 App 保护覆盖` → 点左下角「+」选「应用程序」里的 NewWin → 点 **「覆盖系统保护」**（不要点「选取 App」）→ 红色风险说明逐项确认 → 点 **「允许系统与 App 保护覆盖」** 并验证密码/触控 ID → **回到 NewWin 设置窗口点「重新打开 NewWin」才生效**",
-    "   - **macOS 27.0–27.2 及更早**：在 `隐私与安全性 → 辅助功能` 里打开 NewWin 的开关（没有就点「+」添加）",
-    "4. 第一次点 Dock 上的访达图标时，系统会问「是否允许 NewWin 控制访达」→ 点「允许」",
-    "5. 开机自动启动默认已自动开启（系统设置 → 通用 → 登录项与扩展 → 登录时打开 里有 NewWin），重启后自动在后台待命；被系统阻止时软件会主动弹窗，点「打开登录项设置…」允许即可",
+    "1. 下载 `NewWin-%s.dmg`，双击打开，把 NewWin 拖进「应用程序」文件夹" % ver,
+    "2. 打开「应用程序」文件夹，双击 NewWin",
+    "3. 弹出「无法验证开发者」时点「完成」→ 打开 **系统设置 → 隐私与安全性**，拉到最下面，在「已阻止 NewWin.app 使用」旁点 **「仍要打开」** → 输入开机密码 → 再点一次 **「仍要打开」**",
+    "4. NewWin 打开后会自动显示设置窗口，照着窗口里的步骤点「打开系统设置…」完成授权，最后回到 NewWin 点「重新打开 NewWin」",
+    "5. 第一次点 Dock 上的访达图标时，系统会问「是否允许 NewWin 控制访达」→ 点「允许」",
     "6. DMG 里附有《安装说明（首次打开必看）.txt》，可以一起发给用户",
     "",
     "## 校验", "", "```", "SHA-256: %s" % sha, "```", "",
@@ -92,5 +90,33 @@ PY
 done
 
 [ "$UPLOAD_OK" = "1" ] || { echo "!! DMG 上传失败：Release 已建但没有安装包，请删掉该 Release 重发"; exit 1; }
+
+# GitHub 上只保留最近 5 个 Release（连 tag 一起删），发版成功后自动清理。
+# 清理失败只告警，不影响本次已经上传成功的发布。
+GH_TOKEN="$GH_TOKEN" OWNER="$OWNER" REPO="$REPO" python3 - <<'PY' || echo "!! 旧 Release 清理失败（本次发布不受影响）"
+import json, os, urllib.request, urllib.error
+token, owner, repo = os.environ['GH_TOKEN'], os.environ['OWNER'], os.environ['REPO']
+
+def api(method, path):
+    req = urllib.request.Request(
+        f'https://api.github.com{path}', method=method,
+        headers={'Authorization': f'Bearer {token}', 'Accept': 'application/vnd.github+json'})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            body = r.read()
+            return r.status, (json.loads(body) if body else None)
+    except urllib.error.HTTPError as e:
+        if method == 'DELETE' and e.code in (404, 422):
+            return e.code, None
+        raise
+
+_, rels = api('GET', f'/repos/{owner}/{repo}/releases?per_page=100')
+if isinstance(rels, list):
+    rels.sort(key=lambda r: r.get('published_at') or r.get('created_at') or '', reverse=True)
+    for r in rels[5:]:
+        st, _ = api('DELETE', f"/repos/{owner}/{repo}/releases/{r['id']}")
+        tst, _ = api('DELETE', f"/repos/{owner}/{repo}/git/refs/tags/{r['tag_name']}")
+        print(f"清理旧版本 {r['tag_name']} (release {st}, tag {tst})")
+PY
 
 echo "==> 完成。发布地址 https://github.com/${OWNER}/${REPO}/releases/latest"
