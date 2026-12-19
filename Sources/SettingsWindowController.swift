@@ -402,7 +402,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         let dot = NSView()
         dot.wantsLayer = true
-        dot.layer?.backgroundColor = NSColor.systemRed.cgColor
+        dot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
         dot.layer?.cornerRadius = 3.5
         dot.translatesAutoresizingMaskIntoConstraints = false
         dot.widthAnchor.constraint(equalToConstant: 7).isActive = true
@@ -755,7 +755,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let trusted = DockClickWatcher.isTrusted
         let newModel = DockClickWatcher.isNewPermissionModel
         if trusted {
-            permStatusLabel?.stringValue = "\(DockClickWatcher.permissionPanelName)：已授权，正在监听访达图标点击"
+            permStatusLabel?.stringValue = "\(DockClickWatcher.permissionPanelName)：已授权 ✓，正在监听访达图标点击"
             permStatusLabel?.textColor = NSColor.secondaryLabelColor
             permButton?.title = "已授权"
             permButton?.isEnabled = false
@@ -767,7 +767,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             } else {
                 permStatusLabel?.stringValue = "辅助功能权限：未授权 —— 点访达图标暂时不会多开窗口"
             }
-            permStatusLabel?.textColor = NSColor.systemOrange
+            // 全界面唯一的红字：真正未授权时的状态行（其余状态一律中性色）
+            permStatusLabel?.textColor = NSColor.systemRed
             permButton?.title = "打开系统设置…"
             permButton?.isEnabled = true
             permHintLabel?.stringValue = Self.accessibilityHintText
@@ -791,18 +792,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private func refreshAutomationUI() {
         switch DockClickWatcher.automationStatus() {
         case .authorized:
-            automationStatusLabel?.stringValue = "自动化权限：已授权（新建窗口由访达执行）"
+            automationStatusLabel?.stringValue = "自动化权限：已授权 ✓（新建窗口由访达执行）"
             automationStatusLabel?.textColor = NSColor.secondaryLabelColor
             automationButton?.title = "已授权"
             automationButton?.isEnabled = false
         case .denied:
             automationStatusLabel?.stringValue = "自动化权限：被拒绝 —— 请到 系统设置 → 自动化 勾选"
-            automationStatusLabel?.textColor = NSColor.systemOrange
+            automationStatusLabel?.textColor = NSColor.secondaryLabelColor
             automationButton?.title = "打开设置…"
             automationButton?.isEnabled = true
         case .notDetermined, .unavailable:
             automationStatusLabel?.stringValue = "自动化权限：未授权 —— 点右侧按钮允许控制访达"
-            automationStatusLabel?.textColor = NSColor.systemOrange
+            automationStatusLabel?.textColor = NSColor.secondaryLabelColor
             automationButton?.title = "去授权…"
             automationButton?.isEnabled = true
         }
@@ -824,19 +825,20 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// 退出并重新打开 NewWin：macOS 27.3 起授权更改只对新启动的进程生效
+    /// 退出并重新打开 NewWin：macOS 27.3 起授权更改只对新启动的进程生效。
+    /// 新进程带 --relaunch 启动，会等旧进程释放单实例锁（最多 5 秒）再继续，避免被单实例锁挡掉。
     @objc private func relaunchAfterPermissionChange() {
         let path = Bundle.main.bundlePath
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        task.arguments = ["-n", path]
+        task.arguments = ["-n", path, "--args", "--relaunch"]
         do {
             try task.run()
         } catch {
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            NSApp.terminate(nil)
+            quitNewWin()
         }
     }
 
@@ -1068,6 +1070,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func quitApp() {
-        NSApp.terminate(nil)
+        quitNewWin()
+    }
+
+    /// 自检入口（--test-quit）：走与「退出 NewWin」按钮完全相同的退出路径
+    func simulateQuitForSelfTest() {
+        quitApp()
     }
 }

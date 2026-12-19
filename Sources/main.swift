@@ -1,5 +1,6 @@
 import AppKit
 import CoreGraphics
+import Darwin
 
 // NewWin
 // Dock 上只留访达一个图标：NewWin 常驻后台（无 Dock 图标，可留一个菜单栏小图标），
@@ -7,6 +8,54 @@ import CoreGraphics
 //   1. 点击前访达在屏幕最前        → 新建一个访达窗口（核心）
 //   2. 否则                        → 交给系统默认行为：唤起已有访达窗口；一个窗口都没有时系统会新建
 // 窗口本身全部是真正的访达窗口，其余功能与访达完全一致。
+
+// MARK: - 进程生命周期（退出 / 单实例）
+
+/// 真正退出常驻进程：macOS 27.3 上 NSApp.terminate(nil) 出现过「窗口已关、后台常驻进程仍存活」，
+/// 所以所有退出入口（设置窗「退出 NewWin」、菜单栏、⌘Q、安装提醒里的退出按钮）统一走这里。
+func quitNewWin() -> Never {
+    FileHandle.standardError.write(Data("[NewWin] 退出（exit 0）\n".utf8))
+    exit(0)
+}
+
+/// 单实例锁文件描述符：进程存活期间一直持有，进程退出时内核自动释放 flock。
+private var instanceLockFD: Int32 = -1
+private let instanceLockPath: String = {
+    let dir = NSHomeDirectory() + "/Library/Application Support/NewWin"
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    return dir + "/instance.lock"
+}()
+
+/// 单实例（flock）：NewWin 常驻后台，多开会出现两个菜单栏图标、点一次 Dock 建两个窗口。
+/// 返回 false 表示已有实例在运行，本次启动应立即退出。
+/// - Parameter waitSeconds: 最多等待多久（「重新打开 NewWin」用：新进程先起、旧进程约 0.8 秒后才退出）
+func acquireSingleInstanceLock(waitSeconds: TimeInterval) -> Bool {
+    let fd = open(instanceLockPath, O_CREAT | O_RDWR, 0o644)
+    guard fd >= 0 else { return true }   // 锁文件打不开时不阻止启动
+    let deadline = Date().addingTimeInterval(waitSeconds)
+    while true {
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 {
+            instanceLockFD = fd
+            return true
+        }
+        if Date() >= deadline {
+            close(fd)
+            return false
+        }
+        usleep(100_000)
+    }
+}
+
+/// 只有「真实启动」（无命令行参数）和「重新打开 NewWin」（--relaunch）才占单实例锁；
+/// 自检 / 排障入口带参数，App 正在运行时也可以随时执行。
+let needsSingleInstanceLock = CommandLine.arguments.count <= 1 || CommandLine.arguments.contains("--relaunch")
+if needsSingleInstanceLock {
+    let relaunchWait: TimeInterval = CommandLine.arguments.contains("--relaunch") ? 5.0 : 0
+    if !acquireSingleInstanceLock(waitSeconds: relaunchWait) {
+        FileHandle.standardError.write(Data("[NewWin] 已有另一个 NewWin 在运行，本次启动直接退出（单实例）\n".utf8))
+        exit(0)
+    }
+}
 
 /// 标准「编辑」菜单的响应链动作（由当前第一响应者如 NSTextView 实现）
 @objc private protocol EditMenuActions {
@@ -105,6 +154,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard !handledLaunch else { return }
         handledLaunch = true
+
+        // 自检入口：--test-quit 走与「退出 NewWin」按钮完全相同的退出路径，1 秒内进程必须消失（rc=0）
+        if CommandLine.arguments.contains("--test-quit") {
+            DispatchQueue.main.async {
+                SettingsWindowController.shared.simulateQuitForSelfTest()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                    print("FAIL --test-quit：1 秒后进程仍存活")
+                    fflush(stdout)
+                    exit(1)
+                }
+            }
+            return
+        }
 
         // 自检入口：--selftest-menu 核对标准快捷键是否都有菜单项承载（防止再犯「⌘W 没反应」）
         if CommandLine.arguments.contains("--selftest-menu") {
@@ -287,9 +349,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications"))
-            NSApp.terminate(nil)
+            quitNewWin()
         case .alertSecondButtonReturn:
-            NSApp.terminate(nil)
+            quitNewWin()
         default:
             break
         }
@@ -380,6 +442,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    /// ⌘Q 与应用菜单「退出 NewWin」走 NSApplication.terminate(_:)：27.3 上它可能只关窗口不结束进程，
+    /// 统一转到 quitNewWin() 直接 exit(0)。
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        quitNewWin()
+    }
+
     @objc private func menuBarIconSettingChanged() {
         applyMenuBarIconPreference()
     }
@@ -416,7 +484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func quitApp() {
-        NSApp.terminate(nil)
+        quitNewWin()
     }
 
     private func installMainMenu() {
@@ -559,9 +627,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// 未授权「辅助功能」时的引导弹窗：一次说清「去哪里开、怎么开」——
-    /// 1) 辅助功能：系统设置 → 隐私与安全性 → 辅助功能，打开 NewWin 开关；
-    /// 2) 自动化：首次点访达图标时系统弹窗点「允许」；
-    /// 3) 下载后首次打开被系统拦截（无法验证开发者）：系统设置 → 隐私与安全性 拉到底部点「仍要打开」。
+    /// 1) 监听权限：系统设置 → 隐私与安全性 → 辅助功能（27.3 起为「系统与 App 保护覆盖」）；
+    /// 2) 自动化：首次点访达图标时系统弹窗点「允许」。
+    /// 注意：Gatekeeper 首次放行发生在 App 启动之前（界面根本还没渲染），只写在安装说明 / README / 发布说明里。
     private func presentAccessibilityGuideIfNeeded() {
         guard !warnedAccessibility, !DockClickWatcher.isTrusted else { return }
         warnedAccessibility = true
@@ -581,7 +649,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             自动化权限（新建窗口用）：第一次点访达图标时系统会问「是否允许 NewWin 控制访达」，点「允许」。
             开机自动启动：默认已自动开启，无需操作。
-            首次打开被系统拦截（提示「无法验证开发者」）：系统设置 → 隐私与安全性 拉到底部点「仍要打开」。
             """
         } else {
             alert.messageText = "还需要你手动打开「辅助功能」权限"
@@ -596,8 +663,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             3. 开机自动启动（默认已自动开启，无需操作）
                NewWin 已登记到 系统设置 → 通用 → 登录项，重启电脑后会自动在后台待命；如果被系统拦下，还会再弹窗提示你去登录项里允许。
-
-            如果首次打开 NewWin 时被系统拦截（提示「无法验证开发者」）：在 系统设置 → 隐私与安全性 拉到最底部，点「仍要打开」。
             """
         }
         alert.addButton(withTitle: "打开系统设置…")
