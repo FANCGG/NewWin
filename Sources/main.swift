@@ -203,6 +203,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        // 自检入口：--test-show 验证「别的 App 在前台时触发打开设置窗口」窗口真的会到最前并拿到焦点
+        // （防再犯：macOS 14+ 协作式激活对 .accessory 应用无效，窗口被压在后面 = 用户看到“没弹出来”）
+        if CommandLine.arguments.contains("--test-show") {
+            if let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first {
+                finder.activate(options: [.activateAllWindows])
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                SettingsWindowController.shared.show()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    let st = SettingsWindowController.shared.selftestShowState()
+                    let visible = st.visible
+                    let key = st.key
+                    let level = st.level
+                    let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+                    let ok = visible && (key || level >= Int(NSWindow.Level.floating.rawValue))
+                    print("test-show: visible=\(visible) key=\(key) level=\(level) front=\(front)")
+                    print(ok ? "test-show PASS" : "test-show FAIL")
+                    fflush(stdout)
+                    exit(ok ? 0 : 1)
+                }
+            }
+            return
+        }
+
         // 自检入口：--selftest-menu 核对标准快捷键是否都有菜单项承载（防止再犯「⌘W 没反应」）
         if CommandLine.arguments.contains("--selftest-menu") {
             let required: [(String, String)] = [

@@ -157,13 +157,32 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         refresh()
         refreshUpdateUI()
         refreshPermissionUI()
-        if #available(macOS 14.0, *) {
-            NSApp.activate()
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
         win.center()
+        // NewWin 是 .accessory 后台应用（不占 Dock）。macOS 14 起应用激活是协作式的：
+        // NSApp.activate() 对这类应用经常被系统忽略——窗口建出来了，但被别的 App 窗口压在后面，
+        // 用户看到的就是「点了设置，什么都没发生」（Nod 4.0.34 在 2026-11-16 已实测并记录，NewWin 1.4.22 补上）。
+        // 所以走完整链路：强制激活 + NSRunningApplication 激活 + makeKeyAndOrderFront，
+        // 再把窗口临时提到浮动层 orderFrontRegardless（全局排序，不依赖激活），2.5 秒后落回普通层。
+        if win.isMiniaturized { win.deminiaturize(nil) }
+        NSApp.unhide(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
         win.makeKeyAndOrderFront(nil)
+        win.level = .floating
+        win.orderFrontRegardless()
+        let shownWin = win
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            if shownWin.level == .floating { shownWin.level = .normal }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            logNewWin("显示设置窗口：visible=\(shownWin.isVisible) key=\(shownWin.isKeyWindow) active=\(NSApp.isActive) level=\(shownWin.level.rawValue)")
+        }
+    }
+
+    /// 自检用（--test-show）：返回设置窗口的显示状态（可见 / 是否拿到焦点 / 当前层级）
+    func selftestShowState() -> (visible: Bool, key: Bool, level: Int) {
+        guard let w = window else { return (false, false, 0) }
+        return (w.isVisible, w.isKeyWindow, w.level.rawValue)
     }
 
     // MARK: - 构建界面
