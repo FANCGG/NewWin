@@ -1,7 +1,7 @@
 import Foundation
 
 /// 检查更新：只查 GitHub Releases 最新版（api.github.com）。
-/// 静默检查（启动 6 秒后查一次，24 小时内只查一次）不弹窗、不打扰；
+/// 静默检查（启动 6 秒后查一次，之后按设置周期 每天/每周/每月 只查一次）不弹窗、不打扰；
 /// 查到有新版时设置窗口里出现「升级到 x.y.z」按钮和小红点，由用户点一下触发自动更新。
 final class UpdateChecker {
     static let shared = UpdateChecker()
@@ -58,13 +58,16 @@ final class UpdateChecker {
         checkedAt = d.double(forKey: "update.checkedAt")
     }
 
-    /// force = false 时 24 小时内只查一次。
+    /// force = false 时按设置周期（每天 / 每周 / 每月）只查一次，周期内直接跳过。
     /// done 的参数：本次是否真的联网查了一次（缓存命中直接跳过时为 false）。
     func checkIfNeeded(force: Bool = false, done: ((Bool) -> Void)? = nil) {
         lock.lock()
         if checking { lock.unlock(); done?(false); return }
-        if !force, Date().timeIntervalSince1970 - checkedAt < 24 * 3600 {
-            lock.unlock(); done?(false); return
+        if !force, checkedAt > 0 {
+            let interval = SettingsStore.updateCheckInterval
+            if Date() < interval.nextCheckDate(after: Date(timeIntervalSince1970: checkedAt)) {
+                lock.unlock(); done?(false); return
+            }
         }
         checking = true
         lock.unlock()

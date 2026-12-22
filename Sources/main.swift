@@ -153,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var dockWatcher: DockClickWatcher?
     private var permissionTimer: Timer?
+    private var updateCheckTimer: Timer?
     private var lastTrustedState: Bool?
     private var lastAutomationState: DockClickWatcher.AutomationPermission?
     /// 自动化权限未授权导致新建失败的提示框每次运行只弹一次，避免反复打扰
@@ -182,6 +183,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self,
             selector: #selector(menuBarIconSettingChanged),
             name: .newWinMenuBarIconChanged,
+            object: nil
+        )
+
+        // 设置窗口里改了「检测更新频率」后，立即按新周期判断要不要查一次
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(updateIntervalSettingChanged),
+            name: .newWinUpdateIntervalChanged,
             object: nil
         )
     }
@@ -272,8 +281,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print("loginitem=\(LoginItem.statusDescription)")
                 print("permissionPanel=\(DockClickWatcher.permissionPanelName) newPermissionModel=\(DockClickWatcher.isNewPermissionModel)")
                 print("layout: " + SettingsWindowController.shared.headerLayoutReport())
-                let aligned = vals.count == prefixes.count && ((vals.max() ?? 0) - (vals.min() ?? 0) < 0.6) && quitOK && uninstallOK
-                print(aligned ? "PASS 关于区文字左边缘对齐、退出按钮与卸载说明存在" : "FAIL 自检未通过")
+                let ivInfo = SettingsWindowController.shared.updateIntervalSelftestState()
+                print("updateInterval: items=\(ivInfo.titles.joined(separator: "/")) selected=\(ivInfo.selected) stored=\(ivInfo.stored.rawValue)")
+                let intervalOK = ivInfo.titles == ["每天", "每周", "每月"]
+                    && ivInfo.selected == UpdateCheckInterval.allCases.firstIndex(of: ivInfo.stored)
+                let aligned = vals.count == prefixes.count && ((vals.max() ?? 0) - (vals.min() ?? 0) < 0.6) && quitOK && uninstallOK && intervalOK
+                print(aligned ? "PASS 关于区文字左边缘对齐、退出按钮、卸载说明与检测更新频率选项齐全" : "FAIL 自检未通过")
                 fflush(stdout)
                 exit(aligned ? 0 : 1)
             }
@@ -303,6 +316,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print("restore: stored=\(r2.stored ? "显示" : "隐藏") original=\(original ? "显示" : "隐藏") \(ok2 ? "OK" : "BAD")")
                 let ok = ok1 && ok2
                 print(ok ? "PASS 菜单栏图标开关点击后会写入 UserDefaults 与镜像文件，可还原" : "FAIL 菜单栏图标开关自检未通过")
+                fflush(stdout)
+                exit(ok ? 0 : 1)
+            }
+            return
+        }
+
+        // 自检入口：--test-update-interval 验证「检测更新频率」下拉框：选项、点击写入 UserDefaults+镜像、周期计算、还原
+        if CommandLine.arguments.contains("--test-update-interval") {
+            SettingsWindowController.shared.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                let hadRaw = UserDefaults.standard.object(forKey: SettingsStore.updateIntervalKey)
+                let original = SettingsStore.updateCheckInterval
+                let origIdx = UpdateCheckInterval.allCases.firstIndex(of: original) ?? 0
+                let st0 = SettingsWindowController.shared.updateIntervalSelftestState()
+                print("popup: items=\(st0.titles.joined(separator: "/")) selected=\(st0.selected) stored=\(st0.stored.rawValue)")
+                let uiOK = st0.titles == ["每天", "每周", "每月"] && st0.selected == origIdx
+
+                var storeOK = true
+                for (i, iv) in UpdateCheckInterval.allCases.enumerated() {
+                    let sel = SettingsWindowController.shared.simulateUpdateIntervalSelect(i)
+                    let raw = UserDefaults.standard.string(forKey: SettingsStore.updateIntervalKey)
+                    let mirror = (try? String(contentsOf: URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/NewWin/updateInterval-" + (Bundle.main.bundleIdentifier ?? "default") + ".txt"), encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let ok = sel && SettingsStore.updateCheckInterval == iv && raw == iv.rawValue && mirror == iv.rawValue
+                    print("select \(iv.title): stored=\(SettingsStore.updateCheckInterval.rawValue) raw=\(raw ?? "nil") mirror=\(mirror ?? "nil") \(ok ? "OK" : "BAD")")
+                    if !ok { storeOK = false }
+                }
+
+                // 周期计算：每天 +24h、每周 +7 天、每月按自然月（1 月 31 日 → 2 月 28 日，2026 非闰年）
+                let cal = Calendar.current
+                let base = cal.date(from: DateComponents(year: 2026, month: 1, day: 31, hour: 10, minute: 0)) ?? Date()
+                let dOk = UpdateCheckInterval.daily.nextCheckDate(after: base).timeIntervalSince(base) == 24 * 3600
+                let wOk = UpdateCheckInterval.weekly.nextCheckDate(after: base).timeIntervalSince(base) == 7 * 24 * 3600
+                let mDate = UpdateCheckInterval.monthly.nextCheckDate(after: base)
+                let mOk = cal.component(.month, from: mDate) == 2 && cal.component(.day, from: mDate) == 28
+                print("period: daily=\(dOk) weekly=\(wOk) monthly=\(mOk) (\(mDate))")
+
+                // 还原原设置
+                _ = SettingsWindowController.shared.simulateUpdateIntervalSelect(origIdx)
+                if let hadRaw {
+                    UserDefaults.standard.set(hadRaw, forKey: SettingsStore.updateIntervalKey)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: SettingsStore.updateIntervalKey)
+                }
+                UserDefaults.standard.synchronize()
+                try? original.rawValue.write(to: URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support/NewWin/updateInterval-" + (Bundle.main.bundleIdentifier ?? "default") + ".txt"), atomically: true, encoding: .utf8)
+                let restored = SettingsStore.updateCheckInterval == original
+                print("restore: stored=\(SettingsStore.updateCheckInterval.rawValue) original=\(original.rawValue) \(restored ? "OK" : "BAD")")
+                let ok = uiOK && storeOK && dOk && wOk && mOk && restored
+                print(ok ? "PASS 检测更新频率选项、写入落盘与周期计算正确，可还原" : "FAIL 检测更新频率自检未通过")
                 fflush(stdout)
                 exit(ok ? 0 : 1)
             }
@@ -394,14 +456,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guideAfterLaunch()
 
-        // 静默检查更新：启动 6 秒后查一次，24 小时内只查一次；不弹窗、不打扰。
+        // 静默检查更新：启动 6 秒后按设置周期（每天 / 每周 / 每月）查一次；不弹窗、不打扰。
+        // 另外每小时判断一次是否到点：NewWin 常驻后台不退出，跨天 / 跨周 / 跨月也能按周期自动检查。
         // 发现新版且开启了自动更新（默认开启）→ 后台直接下载、校验、替换、重启，
         // 不需要用户先手动退出旧版，也不需要拖 DMG 覆盖。
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
-            UpdateChecker.shared.checkIfNeeded { didCheck in
-                guard didCheck, SettingsStore.autoUpdate, UpdateChecker.shared.hasUpdate else { return }
-                self?.startSilentAutoUpdate()
-            }
+            self?.runScheduledUpdateCheck()
+        }
+        let timer = Timer(timeInterval: 3600, repeats: true) { [weak self] _ in
+            self?.runScheduledUpdateCheck()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        updateCheckTimer = timer
+    }
+
+    /// 设置里「检测更新频率」变了：按新周期立即判断一次（例如从每月改成每天且已过 24 小时 → 马上查）
+    @objc private func updateIntervalSettingChanged() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.runScheduledUpdateCheck()
+        }
+    }
+
+    /// 按设置周期（每天 / 每周 / 每月）静默检查更新；发现新版且开启自动更新 → 后台下载、替换、重启
+    private func runScheduledUpdateCheck() {
+        let args = CommandLine.arguments
+        // 自检 / 排障参数启动时不联网查更新，避免测试数据写进正式偏好
+        guard args.count <= 1 || args.contains("--relaunch") else { return }
+        UpdateChecker.shared.checkIfNeeded { [weak self] didCheck in
+            guard didCheck, SettingsStore.autoUpdate, UpdateChecker.shared.hasUpdate else { return }
+            self?.startSilentAutoUpdate()
         }
     }
 

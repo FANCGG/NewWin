@@ -7,6 +7,36 @@ extension Notification.Name {
     static let newWinUpdateStateChanged = Notification.Name("NewWinUpdateStateChanged")
     /// 辅助功能授权状态变化（AppDelegate → 设置窗口刷新权限区）
     static let newWinPermissionChanged = Notification.Name("NewWinPermissionChanged")
+    /// 自动检测更新的周期变了（设置窗口 → AppDelegate 立即按新周期判断要不要查一次）
+    static let newWinUpdateIntervalChanged = Notification.Name("NewWinUpdateIntervalChanged")
+}
+
+/// 自动检测更新的周期：按天 / 按周 / 按月（每月按自然月算）
+enum UpdateCheckInterval: String, CaseIterable {
+    case daily = "daily"
+    case weekly = "weekly"
+    case monthly = "monthly"
+
+    var title: String {
+        switch self {
+        case .daily: return "每天"
+        case .weekly: return "每周"
+        case .monthly: return "每月"
+        }
+    }
+
+    /// 距上次检查（last）之后，下一次该检查的时间
+    func nextCheckDate(after last: Date) -> Date {
+        switch self {
+        case .daily:
+            return last.addingTimeInterval(24 * 3600)
+        case .weekly:
+            return last.addingTimeInterval(7 * 24 * 3600)
+        case .monthly:
+            return Calendar.current.date(byAdding: .month, value: 1, to: last)
+                ?? last.addingTimeInterval(30 * 24 * 3600)
+        }
+    }
 }
 
 /// 软件配置读写，统一存在 UserDefaults（domain: com.fancg.newwin）。
@@ -112,6 +142,42 @@ enum SettingsStore {
 
     static func setAutoUpdate(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: autoUpdateKey)
+        UserDefaults.standard.synchronize()
+    }
+
+    // MARK: - 自动检测更新的周期（每天 / 每周 / 每月）
+
+    static let updateIntervalKey = "updateCheckInterval"
+
+    /// 与菜单栏开关同样的双保险：UserDefaults + 原子镜像文件，避免重启后设置丢失
+    private static var updateIntervalMirrorURL: URL {
+        let dir = NSHomeDirectory() + "/Library/Application Support/NewWin"
+        let tag = Bundle.main.bundleIdentifier ?? "default"
+        return URL(fileURLWithPath: dir + "/updateInterval-" + tag + ".txt")
+    }
+
+    private static var updateIntervalMirrorValue: UpdateCheckInterval? {
+        guard let s = try? String(contentsOf: updateIntervalMirrorURL, encoding: .utf8) else { return nil }
+        return UpdateCheckInterval(rawValue: s.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// 自动检测更新的周期，默认每天（与旧版 24 小时一次的行为一致）
+    static var updateCheckInterval: UpdateCheckInterval {
+        if let raw = UserDefaults.standard.string(forKey: updateIntervalKey),
+           let v = UpdateCheckInterval(rawValue: raw) {
+            return v
+        }
+        if let mirror = updateIntervalMirrorValue { return mirror }
+        return .daily
+    }
+
+    static func setUpdateCheckInterval(_ interval: UpdateCheckInterval) {
+        UserDefaults.standard.set(interval.rawValue, forKey: updateIntervalKey)
+        UserDefaults.standard.synchronize()
+        let dir = updateIntervalMirrorURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? interval.rawValue.write(to: updateIntervalMirrorURL, atomically: true, encoding: .utf8)
+        NotificationCenter.default.post(name: .newWinUpdateIntervalChanged, object: nil)
     }
 
     // MARK: - 登录时自动启动

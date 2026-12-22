@@ -102,6 +102,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private var progressBar: NSProgressIndicator?
     private var menuBarCheckbox: NSButton?
     private var autoUpdateCheckbox: NSButton?
+    private var updateIntervalPopup: NSPopUpButton?
     private var loginCheckbox: NSButton?
 
     private var permStatusLabel: NSTextField?
@@ -496,6 +497,25 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         autoCheck.translatesAutoresizingMaskIntoConstraints = false
         autoUpdateCheckbox = autoCheck
 
+        // 自动检测更新的周期：每天 / 每周 / 每月（用户自选）
+        let intervalLabel = NSTextField(labelWithString: "检测更新频率：")
+        intervalLabel.font = NSFont.systemFont(ofSize: 12.5)
+        intervalLabel.translatesAutoresizingMaskIntoConstraints = false
+        let intervalPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        intervalPopup.addItems(withTitles: UpdateCheckInterval.allCases.map { $0.title })
+        intervalPopup.font = NSFont.systemFont(ofSize: 12.5)
+        intervalPopup.controlSize = .regular
+        intervalPopup.target = self
+        intervalPopup.action = #selector(updateIntervalChanged(_:))
+        intervalPopup.toolTip = "自动检测新版本的频率：每天、每周或每月检查一次；点「检查更新」按钮可随时立即检查"
+        intervalPopup.translatesAutoresizingMaskIntoConstraints = false
+        updateIntervalPopup = intervalPopup
+        let intervalRow = NSStackView(views: [intervalLabel, intervalPopup])
+        intervalRow.orientation = .horizontal
+        intervalRow.alignment = .centerY
+        intervalRow.spacing = 6
+        intervalRow.translatesAutoresizingMaskIntoConstraints = false
+
         let loginCheck = NSButton(
             checkboxWithTitle: "登录时自动启动（重启后自动在后台待命）",
             target: self,
@@ -527,7 +547,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             separator,
             settingsTitle, permRow, autoRow, permHint,
             titleLabel, box, statusLabel, buttonRow,
-            autoCheck, loginCheck, menuCheck,
+            autoCheck, intervalRow, loginCheck, menuCheck,
             hintLabel,
             separator3,
             aboutTitle, versionRow, stateLabel, bar, devLabel, linksRow, updateLinkBtn, uninstallHint,
@@ -547,6 +567,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         stack.setCustomSpacing(14, after: statusLabel)
         stack.setCustomSpacing(18, after: buttonRow)
         stack.setCustomSpacing(6, after: autoCheck)
+        stack.setCustomSpacing(10, after: intervalRow)
         stack.setCustomSpacing(6, after: loginCheck)
         stack.setCustomSpacing(12, after: menuCheck)
         stack.setCustomSpacing(16, after: hintLabel)
@@ -755,6 +776,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         menuBarCheckbox?.state = SettingsStore.showMenuBarIcon ? .on : .off
         autoUpdateCheckbox?.state = SettingsStore.autoUpdate ? .on : .off
+        if let idx = UpdateCheckInterval.allCases.firstIndex(of: SettingsStore.updateCheckInterval) {
+            updateIntervalPopup?.selectItem(at: idx)
+        }
         loginCheckbox?.state = LoginItem.isEnabled ? .on : .off
         if LoginItem.isEnabled {
             loginCheckbox?.title = "登录时自动启动（重启后自动在后台待命）"
@@ -1039,6 +1063,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         SettingsStore.setAutoUpdate(sender.state == .on)
     }
 
+    @objc private func updateIntervalChanged(_ sender: NSPopUpButton) {
+        let all = UpdateCheckInterval.allCases
+        let idx = sender.indexOfSelectedItem
+        guard idx >= 0, idx < all.count else { return }
+        let interval = all[idx]
+        SettingsStore.setUpdateCheckInterval(interval)
+        logNewWin("设置：检测更新频率 → \(interval.title)（已写入偏好与镜像）")
+    }
+
     @objc private func loginItemToggled(_ sender: NSButton) {
         let want = sender.state == .on
         SettingsStore.setLaunchAtLogin(want)
@@ -1109,5 +1142,20 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let stored = SettingsStore.showMenuBarIcon
         let raw = UserDefaults.standard.object(forKey: SettingsStore.menuBarIconKey)
         return (toggled, stored, raw)
+    }
+
+    /// 自检入口（--test-update-interval）：读取「检测更新频率」下拉框的选项与当前选中项
+    func updateIntervalSelftestState() -> (titles: [String], selected: Int, stored: UpdateCheckInterval) {
+        let titles = updateIntervalPopup?.itemTitles ?? []
+        let selected = updateIntervalPopup?.indexOfSelectedItem ?? -1
+        return (titles, selected, SettingsStore.updateCheckInterval)
+    }
+
+    /// 模拟用户在下拉框里选第 index 项
+    func simulateUpdateIntervalSelect(_ index: Int) -> Bool {
+        guard let popup = updateIntervalPopup, index >= 0, index < popup.numberOfItems else { return false }
+        popup.selectItem(at: index)
+        popup.sendAction(popup.action, to: popup.target)
+        return true
     }
 }
