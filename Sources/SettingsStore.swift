@@ -54,14 +54,50 @@ enum SettingsStore {
 
     // MARK: - 菜单栏图标
 
+    /// 设置项的第二份镜像文件：菜单栏图标开关单独存一份文本。
+    /// 原因：曾出现「设置里取消菜单栏图标，重启电脑后又回来」——重启前 UserDefaults 里并没有这次写入，
+    /// 偏好丢失只剩默认值 true。镜像文件用原子写入，UserDefaults 里没有记录时用它兜底。
+    /// 文件名带 bundle id，测试包（不同 bundle id）与正式包互不影响。
+    private static var menuBarMirrorURL: URL {
+        let dir = NSHomeDirectory() + "/Library/Application Support/NewWin"
+        let tag = Bundle.main.bundleIdentifier ?? "default"
+        return URL(fileURLWithPath: dir + "/menuBarIcon-" + tag + ".txt")
+    }
+
+    private static var menuBarMirrorValue: Bool? {
+        guard let s = try? String(contentsOf: menuBarMirrorURL, encoding: .utf8) else { return nil }
+        switch s.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "0": return false
+        case "1": return true
+        default: return nil
+        }
+    }
+
     /// 是否显示菜单栏常驻图标，默认显示；隐藏后不影响使用（双击「应用程序」里的 NewWin 仍可打开设置）
     static var showMenuBarIcon: Bool {
-        if UserDefaults.standard.object(forKey: menuBarIconKey) == nil { return true }
-        return UserDefaults.standard.bool(forKey: menuBarIconKey)
+        if UserDefaults.standard.object(forKey: menuBarIconKey) != nil {
+            return UserDefaults.standard.bool(forKey: menuBarIconKey)
+        }
+        // UserDefaults 没有记录：先用镜像文件恢复上次选择；都没有才是默认显示
+        if let mirror = menuBarMirrorValue { return mirror }
+        return true
+    }
+
+    /// 启动日志用：一眼看清当前偏好从哪来、值是什么
+    static var menuBarPrefDescription: String {
+        let defaultsRaw = UserDefaults.standard.object(forKey: menuBarIconKey).map { "\($0)" } ?? "nil"
+        let mirrorRaw = menuBarMirrorValue.map { $0 ? "1" : "0" } ?? "nil"
+        return "defaults=\(defaultsRaw) mirror=\(mirrorRaw) 生效=\(showMenuBarIcon ? "显示" : "隐藏")"
     }
 
     static func setShowMenuBarIcon(_ visible: Bool) {
         UserDefaults.standard.set(visible, forKey: menuBarIconKey)
+        // 立即同步落盘，避免异常退出/重启时这次修改还停留在内存缓存里
+        UserDefaults.standard.synchronize()
+        // 镜像文件原子写入
+        let dir = menuBarMirrorURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? (visible ? "1" : "0").write(to: menuBarMirrorURL, atomically: true, encoding: .utf8)
         NotificationCenter.default.post(name: .newWinMenuBarIconChanged, object: nil)
     }
 

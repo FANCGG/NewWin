@@ -11,9 +11,44 @@ import Darwin
 
 // MARK: - 进程生命周期（退出 / 单实例）
 
+private let fileLogQueue = DispatchQueue(label: "com.fancg.newwin.filelog")
+
+/// 日志同时写 stderr（终端启动时可见）和 ~/Library/Logs/NewWin.log（从访达启动时用于远程排障）。
+/// 全局函数：AppDelegate 与设置窗口都能调用，权限/菜单栏等设置变更统一留痕，便于事后排查。
+func logNewWin(_ msg: String) {
+    let fmt = DateFormatter()
+    fmt.dateFormat = "MM-dd HH:mm:ss.SSS"
+    let line = "[\(fmt.string(from: Date()))] [NewWin] \(msg)\n"
+    if let data = line.data(using: .utf8) {
+        FileHandle.standardError.write(data)
+    }
+    fileLogQueue.async {
+        let fm = FileManager.default
+        let dir = NSHomeDirectory() + "/Library/Logs"
+        let path = dir + "/NewWin.log"
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        if let attrs = try? fm.attributesOfItem(atPath: path),
+           let size = attrs[.size] as? NSNumber, size.intValue > 2_000_000 {
+            try? fm.removeItem(atPath: path)
+        }
+        if !fm.fileExists(atPath: path) {
+            fm.createFile(atPath: path, contents: nil)
+        }
+        if let handle = FileHandle(forWritingAtPath: path) {
+            handle.seekToEndOfFile()
+            handle.write(Data(line.utf8))
+            try? handle.close()
+        }
+    }
+}
+
 /// 真正退出常驻进程：macOS 27.3 上 NSApp.terminate(nil) 出现过「窗口已关、后台常驻进程仍存活」，
 /// 所以所有退出入口（设置窗「退出 NewWin」、菜单栏、⌘Q、安装提醒里的退出按钮）统一走这里。
 func quitNewWin() -> Never {
+    // 先把偏好同步落盘再 exit(0)：直接 exit 会跳过 AppKit 的退出收尾，
+    // 防止刚改过的设置（例如菜单栏图标开关）在关机/重启后又恢复成旧值。
+    UserDefaults.standard.synchronize()
+    CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
     FileHandle.standardError.write(Data("[NewWin] 退出（exit 0）\n".utf8))
     exit(0)
 }
@@ -131,7 +166,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 新建窗口用的 AppleScript 复用缓存（避免每次点击都重新编译脚本）
     private var cachedCreateScript: NSAppleScript?
     private var cachedCreateScriptSource: String?
-    private let logQueue = DispatchQueue(label: "com.fancg.newwin.filelog")
 
     // MARK: - 生命周期
 
@@ -141,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         installMainMenu()
         applyMenuBarIconPreference()
+        log("启动：菜单栏图标 \(SettingsStore.showMenuBarIcon ? "显示" : "隐藏")（\(SettingsStore.menuBarPrefDescription)）")
 
         // 设置窗口里勾选/取消「在菜单栏显示 NewWin 图标」时立即生效
         NotificationCenter.default.addObserver(
@@ -217,6 +252,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print(aligned ? "PASS 关于区文字左边缘对齐、退出按钮与卸载说明存在" : "FAIL 自检未通过")
                 fflush(stdout)
                 exit(aligned ? 0 : 1)
+            }
+            return
+        }
+
+        // 自检入口：--test-menubar 模拟点击「在菜单栏显示 NewWin 图标」复选框，核对写入 UserDefaults 与镜像文件；测完还原原值
+        if CommandLine.arguments.contains("--test-menubar") {
+            SettingsWindowController.shared.show()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                let hadValue = UserDefaults.standard.object(forKey: SettingsStore.menuBarIconKey)
+                let original = SettingsStore.showMenuBarIcon
+                let r1 = SettingsWindowController.shared.simulateMenuBarToggleForSelfTest()
+                let expect = !original
+                let ok1 = r1.toggled && r1.stored == expect && r1.raw != nil
+                print("toggle1: original=\(original ? "显示" : "隐藏") → stored=\(r1.stored ? "显示" : "隐藏") raw=\(r1.raw.map { "\($0)" } ?? "nil") \(ok1 ? "OK" : "BAD")")
+                // 再点一次切回原值，然后把 UserDefaults 精确还原，避免污染真实设置
+                let r2 = SettingsWindowController.shared.simulateMenuBarToggleForSelfTest()
+                if let hadValue {
+                    UserDefaults.standard.set(hadValue, forKey: SettingsStore.menuBarIconKey)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: SettingsStore.menuBarIconKey)
+                }
+                UserDefaults.standard.synchronize()
+                NotificationCenter.default.post(name: .newWinMenuBarIconChanged, object: nil)
+                let ok2 = r2.toggled && r2.stored == original && SettingsStore.showMenuBarIcon == original
+                print("restore: stored=\(r2.stored ? "显示" : "隐藏") original=\(original ? "显示" : "隐藏") \(ok2 ? "OK" : "BAD")")
+                let ok = ok1 && ok2
+                print(ok ? "PASS 菜单栏图标开关点击后会写入 UserDefaults 与镜像文件，可还原" : "FAIL 菜单栏图标开关自检未通过")
+                fflush(stdout)
+                exit(ok ? 0 : 1)
             }
             return
         }
@@ -448,6 +512,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quitNewWin()
     }
 
+    /// 应用被激活时（打开设置窗、从菜单栏点开等）按偏好校正一次菜单栏图标，
+    /// 保证「设置里是什么，菜单栏就显示什么」，不会出现设置隐藏了图标还残留的情况。
+    func applicationDidBecomeActive(_ notification: Notification) {
+        applyMenuBarIconPreference()
+    }
+
     @objc private func menuBarIconSettingChanged() {
         applyMenuBarIconPreference()
     }
@@ -455,6 +525,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// 按用户设置显示或移除菜单栏图标
     private func applyMenuBarIconPreference() {
         if SettingsStore.showMenuBarIcon {
+            // 图标被系统移除过（例如按住 ⌘ 把它拖出了菜单栏）时旧 NSStatusItem 已失效，重建一次并记日志
+            if let item = statusItem, item.button?.window == nil {
+                log("菜单栏图标已不在菜单栏上（可能被系统移除）→ 按设置重建")
+                NSStatusBar.system.removeStatusItem(item)
+                statusItem = nil
+            }
             if statusItem == nil { installStatusItem() }
         } else if let item = statusItem {
             NSStatusBar.system.removeStatusItem(item)
@@ -787,30 +863,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 日志同时写 stderr（终端启动时可见）和 ~/Library/Logs/NewWin.log（从访达启动时用于远程排障）
     private func log(_ msg: String) {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MM-dd HH:mm:ss.SSS"
-        let line = "[\(fmt.string(from: Date()))] [NewWin] \(msg)\n"
-        if let data = line.data(using: .utf8) {
-            FileHandle.standardError.write(data)
-        }
-        logQueue.async {
-            let fm = FileManager.default
-            let dir = NSHomeDirectory() + "/Library/Logs"
-            let path = dir + "/NewWin.log"
-            try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            if let attrs = try? fm.attributesOfItem(atPath: path),
-               let size = attrs[.size] as? NSNumber, size.intValue > 2_000_000 {
-                try? fm.removeItem(atPath: path)
-            }
-            if !fm.fileExists(atPath: path) {
-                fm.createFile(atPath: path, contents: nil)
-            }
-            if let handle = FileHandle(forWritingAtPath: path) {
-                handle.seekToEndOfFile()
-                handle.write(Data(line.utf8))
-                try? handle.close()
-            }
-        }
+        logNewWin(msg)
     }
 }
 

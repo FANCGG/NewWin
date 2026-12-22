@@ -1011,7 +1011,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func menuBarToggled(_ sender: NSButton) {
-        SettingsStore.setShowMenuBarIcon(sender.state == .on)
+        let visible = sender.state == .on
+        SettingsStore.setShowMenuBarIcon(visible)
+        logNewWin("设置：菜单栏图标 → \(visible ? "显示" : "隐藏")（已写入偏好与镜像）")
     }
 
     @objc private func autoUpdateToggled(_ sender: NSButton) {
@@ -1076,5 +1078,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     /// 自检入口（--test-quit）：走与「退出 NewWin」按钮完全相同的退出路径
     func simulateQuitForSelfTest() {
         quitApp()
+    }
+
+    /// 自检入口（--test-menubar）：像用户点击一样触发「在菜单栏显示 NewWin 图标」复选框，
+    /// 返回点击后复选框是否变化、SettingsStore 读到的值、UserDefaults 里的原始值。
+    func simulateMenuBarToggleForSelfTest() -> (toggled: Bool, stored: Bool, raw: Any?) {
+        guard let box = menuBarCheckbox else { return (false, SettingsStore.showMenuBarIcon, nil) }
+        let before = box.state
+        box.performClick(nil)
+        let toggled = box.state != before
+        let stored = SettingsStore.showMenuBarIcon
+        let raw = UserDefaults.standard.object(forKey: SettingsStore.menuBarIconKey)
+        return (toggled, stored, raw)
     }
 }
